@@ -1,0 +1,22 @@
+{
+  "name": "@crashooor/relayer",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./jobs": "./src/jobs.ts",
+    "./rpc": "./src/rpc.ts",
+    "./resolver": "./src/resolver.ts",
+    "./submitter": "./src/submitter.ts",
+    "./events": "./src/events.ts",
+    "./runtime": "./src/runtime.ts",
+    "./server": "./src/server.ts",
+    "./worker": "./src/worker.ts"
+  },
+  "dependencies": {
+    "@crashooor/chain": "workspace:*",
+    "@crashooor/protocol": "workspace:*",
+    "@solana/kit": "8.3.0",
+    "@solana/kit-plugin-rpc": "0.19.0"
+  }
+}

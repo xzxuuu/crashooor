@@ -1,0 +1,145 @@
+import {
+  BPS_DENOMINATOR,
+  MAX_AUTO_CASHOUT_BPS,
+  MIN_AUTO_CASHOUT_BPS,
+  PAYOUT_CAP_BPS,
+} from "@crashooor/protocol/constants";
+
+export const HSOL_DECIMALS = 9;
+export const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+export function parseBaseUnits(value: string, decimals = HSOL_DECIMALS): bigint {
+  const normalized = value.trim();
+  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(normalized)) {
+    throw new Error("Enter a valid positive decimal amount");
+  }
+  const [whole, fraction = ""] = normalized.split(".");
+  if (fraction.length > decimals) {
+    throw new Error(`Amount supports at most ${decimals} decimal places`);
+  }
+  const paddedFraction = fraction.padEnd(decimals, "0");
+  return BigInt(whole) * 10n ** BigInt(decimals) + BigInt(paddedFraction || "0");
+}
+
+export function formatBaseUnits(
+  value: bigint,
+  decimals = HSOL_DECIMALS,
+  maximumFractionDigits = 2,
+): string {
+  const negative = value < 0n;
+  const absolute = negative ? -value : value;
+  const scale = 10n ** BigInt(decimals);
+  const whole = absolute / scale;
+  const fraction = (absolute % scale).toString().padStart(decimals, "0");
+  const trimmed = fraction.slice(0, maximumFractionDigits).replace(/0+$/, "");
+  const suffix = trimmed ? `.${trimmed}` : "";
+  return `${negative ? "-" : ""}${whole.toString()}${suffix}`;
+}
+
+export function formatSol(lamports: bigint, maximumFractionDigits = 2): string {
+  return formatBaseUnits(lamports, 9, maximumFractionDigits);
+}
+
+export function parseAutoCashoutBps(value: string): number {
+  const normalized = value.trim();
+  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,4})?$/.test(normalized)) {
+    throw new Error("Enter a multiplier with up to four decimal places");
+  }
+  const [whole, fraction = ""] = normalized.split(".");
+  const bps = Number(BigInt(whole) * 10_000n + BigInt(fraction.padEnd(4, "0")));
+  if (!Number.isSafeInteger(bps) || bps < MIN_AUTO_CASHOUT_BPS || bps > MAX_AUTO_CASHOUT_BPS) {
+    throw new Error("Auto-cashout must be between 1.00x and 99.9999x");
+  }
+  return bps;
+}
+
+export function formatMultiplierBps(bps: bigint): string {
+  const whole = bps / BPS_DENOMINATOR;
+  const fraction = (bps % BPS_DENOMINATOR).toString().padStart(2, "0").replace(/0+$/, "");
+  return `${whole.toString()}${fraction ? `.${fraction}` : ""}x`;
+}
+
+export function formatIntegerRatio(
+  numerator: bigint,
+  denominator: bigint,
+  fractionDigits = 6,
+): string | null {
+  if (
+    denominator <= 0n ||
+    !Number.isInteger(fractionDigits) ||
+    fractionDigits < 0 ||
+    fractionDigits > 30
+  ) {
+    return null;
+  }
+  const scale = 10n ** BigInt(fractionDigits);
+  const negative = numerator < 0n;
+  const absolute = negative ? -numerator : numerator;
+  const product = absolute * scale;
+  let rounded = product / denominator;
+  const remainder = product % denominator;
+  if (remainder * 2n >= denominator) rounded += 1n;
+  const whole = rounded / scale;
+  const fraction = (rounded % scale).toString().padStart(fractionDigits, "0");
+  return `${negative ? "-" : ""}${whole.toString()}${fractionDigits > 0 ? `.${fraction}` : ""}`;
+}
+
+export function remainingPayoutCapacity(
+  totalCapLamports: bigint | null,
+  reservedPayoutLamports: bigint | null,
+): bigint | null {
+  if (totalCapLamports === null || reservedPayoutLamports === null) return null;
+  if (totalCapLamports <= 0n || totalCapLamports <= reservedPayoutLamports) return 0n;
+  return totalCapLamports - reservedPayoutLamports;
+}
+
+export function bankrollHeadroom(
+  vaultLamports: bigint,
+  hsolSupplyLamports: bigint,
+  reservedPayoutLamports: bigint,
+): bigint {
+  const headroom = vaultLamports - hsolSupplyLamports - reservedPayoutLamports;
+  return headroom > 0n ? headroom : 0n;
+}
+
+export function formatMultiplierInput(bps: number): string {
+  return (bps / 100).toFixed(2);
+}
+
+export function maxPayoutForStake(stakeLamports: bigint, autoCashoutBps: number): bigint {
+  if (stakeLamports <= 0n) throw new Error("Stake must be positive");
+  if (autoCashoutBps <= 0) throw new Error("Auto-cashout must be positive");
+  return (stakeLamports * BigInt(autoCashoutBps)) / BPS_DENOMINATOR;
+}
+
+export function roundPayoutCapacity(
+  availableLamports: bigint,
+  payoutCapBps = Number(PAYOUT_CAP_BPS),
+): bigint {
+  if (availableLamports <= 0n || payoutCapBps <= 0) return 0n;
+  return (availableLamports * BigInt(payoutCapBps)) / 10_000n;
+}
+
+export function formatCountdown(milliseconds: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds
+    .toString()
+    .padStart(2, "0")}`;
+}
+
+export function shortAddress(value: string, visible = 4): string {
+  if (value.length <= visible * 2 + 2) return value;
+  return `${value.slice(0, visible)}…${value.slice(-visible)}`;
+}
+
+export function formatCompact(value: bigint, decimals = 2): string {
+  const formatted = formatBaseUnits(value, decimals, decimals);
+  const numeric = Number(formatted);
+  if (!Number.isFinite(numeric)) return formatted;
+  return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(
+    numeric,
+  );
+}

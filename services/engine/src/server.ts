@@ -1,0 +1,126 @@
+import { PROTOCOL_VERSION, validateClientMessage, type WireEventData } from "@crashooor/protocol";
+import type { ServerWebSocket } from "bun";
+import { type ClientTransport, parseClientMessage, protocolHello } from "./broadcaster";
+import { createEventBusFromEnv } from "./bus";
+import { createObserverRuntimeFromEnv, type ObserverRuntime } from "./observer-runtime";
+import { EngineRuntime } from "./runtime";
+
+type SocketData = { id: string; streamId: string | null };
+
+export type EngineServerOptions = {
+  port?: number;
+  hostname?: string;
+  observerRuntime?: ObserverRuntime | null;
+};
+
+export type EngineServer = {
+  server: ReturnType<typeof Bun.serve<SocketData>>;
+  shutdown: () => Promise<void>;
+};
+
+export function createEngineServer(
+  runtime: EngineRuntime,
+  options: EngineServerOptions = {},
+): EngineServer {
+  const observerRuntime = options.observerRuntime ?? null;
+  observerRuntime?.observer.start();
+  const server = Bun.serve<SocketData>({
+    hostname: options.hostname ?? "127.0.0.1",
+    port: options.port ?? 8787,
+    fetch(request, server) {
+      if (server.upgrade(request, { data: { id: crypto.randomUUID(), streamId: null } })) return;
+      const url = new URL(request.url);
+      if (url.pathname === "/health") {
+        return Response.json({
+          ok: true,
+          service: "engine",
+          chainObserver: observerRuntime?.observer.isRunning ?? false,
+        });
+      }
+      if (url.pathname === "/snapshot") {
+        const snapshot = runtime.snapshotData();
+        return Response.json({ snapshot: snapshot.round, bankroll: snapshot.bankroll });
+      }
+      return new Response("Not found", { status: 404 });
+    },
+    websocket: {
+      open(ws: ServerWebSocket<SocketData>) {
+        const transport: ClientTransport = {
+          send: (payload) => {
+            ws.send(payload);
+          },
+          close: (code, reason) => ws.close(code, reason),
+        };
+        runtime.broadcaster.addClient(ws.data.id, transport);
+      },
+      async message(ws: ServerWebSocket<SocketData>, message) {
+        try {
+          const clientMessage = validateClientMessage(parseClientMessage(String(message)));
+          if (clientMessage.type === "hello") {
+            if (!clientMessage.supported_versions.includes(PROTOCOL_VERSION)) {
+              throw new Error("unsupported protocol version");
+            }
+            ws.data.streamId = runtime.sequencer.streamId;
+            ws.send(
+              JSON.stringify(protocolHello(clientMessage.client_id, runtime.sequencer.streamId)),
+            );
+          } else if (clientMessage.type === "ping") {
+            const response: WireEventData = {
+              nonce: clientMessage.nonce,
+              client_time_ms: clientMessage.client_time_ms,
+              server_time_ms: Date.now(),
+            };
+            runtime.heartbeat(response);
+          } else if (clientMessage.type === "resume") {
+            if (ws.data.streamId !== runtime.sequencer.streamId) {
+              throw new Error("hello must precede resume");
+            }
+            if (clientMessage.stream_id !== runtime.sequencer.streamId) {
+              throw new Error("resume stream does not match active stream");
+            }
+            await runtime.broadcaster.resume(ws.data.id, clientMessage.last_seq);
+            await runtime.broadcaster.flush(ws.data.id);
+          }
+        } catch (error) {
+          runtime.error({
+            code: "INVALID_CLIENT_MESSAGE",
+            message: error instanceof Error ? error.message : "invalid message",
+            retryable: false,
+          });
+        }
+      },
+      close(ws: ServerWebSocket<SocketData>) {
+        if (ws.data) runtime.broadcaster.removeClient(ws.data.id);
+      },
+    },
+  });
+  let closed = false;
+  const shutdown = async () => {
+    if (closed) return;
+    closed = true;
+    await observerRuntime?.stop();
+    await runtime.close();
+    server.stop(true);
+  };
+  return { server, shutdown };
+}
+
+if (import.meta.main) {
+  const busResolution = await createEventBusFromEnv();
+  const runtime = new EngineRuntime({ bus: busResolution.bus });
+  runtime.start();
+  const observerRuntime = await createObserverRuntimeFromEnv(Bun.env, runtime).catch(
+    (error: unknown) => {
+      console.warn(
+        `engine: chain observer disabled (${error instanceof Error ? error.message : "unknown"})`,
+      );
+      return null;
+    },
+  );
+  const started = createEngineServer(runtime, {
+    port: Number(Bun.env.ENGINE_PORT ?? 8787),
+    observerRuntime,
+  });
+  process.once("SIGINT", () => void started.shutdown());
+  process.once("SIGTERM", () => void started.shutdown());
+}

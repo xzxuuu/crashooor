@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["apps/web/src/*"],
+      "@crashooor/protocol": ["packages/protocol/src/index.ts"],
+      "@crashooor/protocol/*": ["packages/protocol/src/*"],
+      "@crashooor/chain": ["packages/chain/src/index.ts"],
+      "@crashooor/chain/*": ["packages/chain/src/*"]
+    }
+  },
+  "include": [
+    "apps/web/**/*.ts",
+    "apps/web/**/*.tsx",
+    "packages/**/*.ts",
+    "services/**/*.ts",
+    "scripts/**/*.ts",
+    "fixtures/**/*.ts"
+  ],
+  "exclude": ["node_modules", "target", "programs"]
+}

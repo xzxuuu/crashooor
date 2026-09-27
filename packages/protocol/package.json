@@ -1,0 +1,18 @@
+{
+  "name": "@crashooor/protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./constants": "./src/constants.ts",
+    "./bytes": "./src/bytes.ts",
+    "./browser-verifier": "./src/browser-verifier.ts",
+    "./crypto": "./src/crypto.ts",
+    "./outcome": "./src/outcome.ts",
+    "./withdrawal": "./src/withdrawal.ts",
+    "./curve": "./src/curve.ts",
+    "./merkle": "./src/merkle.ts",
+    "./wire": "./src/wire.ts",
+    "./reducer": "./src/reducer.ts"
+  }
+}

@@ -1,0 +1,494 @@
+import {
+  BPS_DENOMINATOR,
+  bytesEqual,
+  CURVE_RATE_PER_SECOND,
+  curveBps,
+  deriveOutcome,
+  type GameOutcome,
+  MAX_AUTO_CASHOUT_BPS,
+  MAX_CRASH_BPS,
+  MAX_MERKLE_DEPTH,
+  type MerkleProof,
+  MIN_AUTO_CASHOUT_BPS,
+  seedCommitment,
+  TICK_PERIOD_MS,
+  verifyMerkleProof,
+} from "@crashooor/protocol";
+
+export type EngineRoundPhase =
+  | "betting"
+  | "running"
+  | "awaiting_finalization"
+  | "finalized"
+  | "settling"
+  | "settled"
+  | "expired";
+
+export type EngineRound = {
+  roundId: bigint;
+  phase: EngineRoundPhase;
+  seedCommitment: Uint8Array;
+  merkleRoot: Uint8Array;
+  merkleDepth: number;
+  merkleTreeSize: bigint;
+  startServerTimeMs: number | null;
+  expirationDeadlineMs: number | null;
+  finalizationRequested: boolean;
+  finalizationRequestedAtMs: number | null;
+  crashBps: bigint | null;
+  instantCrash: boolean | null;
+  crashTimeMillis: bigint | null;
+  payoutCapLamports: bigint;
+  totalStakeLamports: bigint;
+  reservedPayoutLamports: bigint;
+  actualPayoutLamports: bigint;
+  betCount: bigint;
+  housePnlLamports: bigint;
+  settledBets: bigint;
+  refundedBets: bigint;
+  finalizedAtMs: number | null;
+};
+
+export type TickProjection = {
+  roundId: bigint;
+  tick: number;
+  elapsedMs: number;
+  multiplierBps: bigint;
+  curveRate: number;
+  tickPeriodMs: number;
+  shouldFinalize: boolean;
+  finalizationRequired: boolean;
+};
+
+export type FinalizationObservation = {
+  roundId: bigint;
+  instruction: "finalize_round";
+  status: "confirmed" | "finalized";
+  signature: string;
+  observedAtMs?: number;
+};
+
+type InternalRound = EngineRound & { outcome: GameOutcome | null };
+
+export type RoundControllerOptions = {
+  now?: () => number;
+  outcome?: (seed: Uint8Array, roundId: bigint) => GameOutcome;
+  requireMerkleProof?: boolean;
+};
+
+export class RoundController {
+  private readonly now: () => number;
+  private readonly derive: (seed: Uint8Array, roundId: bigint) => GameOutcome;
+  private readonly requireMerkleProof: boolean;
+  private round: InternalRound | null = null;
+  private bankroll = {
+    vaultLamports: 0n,
+    hsolSupplyLamports: 0n,
+    lockedLamports: 0n,
+    reservedPayoutLamports: 0n,
+    totalDepositedLamports: 0n,
+    totalStakeLamports: 0n,
+    totalPaidLamports: 0n,
+    totalRefundedLamports: 0n,
+    housePnlLamports: 0n,
+  };
+
+  constructor(options: RoundControllerOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.derive = options.outcome ?? deriveOutcome;
+    this.requireMerkleProof = options.requireMerkleProof ?? true;
+  }
+
+  get current(): EngineRound | null {
+    return this.round ? this.snapshotRound() : null;
+  }
+
+  get bankrollProjection(): typeof this.bankroll {
+    return { ...this.bankroll };
+  }
+
+  commit(input: {
+    roundId: bigint;
+    seedCommitment: Uint8Array;
+    merkleRoot: Uint8Array;
+    merkleDepth: number;
+    merkleTreeSize: bigint;
+    payoutCapLamports: bigint;
+    expirationDeadlineMs?: number | null;
+    merkleProof?: MerkleProof;
+    merkleLeafIndex?: bigint | number;
+  }): EngineRound {
+    if (this.round && !["settled", "expired"].includes(this.round.phase)) {
+      throw new Error("an active round already exists");
+    }
+    if (input.roundId < 0n || input.payoutCapLamports < 0n) {
+      throw new Error("round id and payout cap must not be negative");
+    }
+    if (
+      input.expirationDeadlineMs !== undefined &&
+      input.expirationDeadlineMs !== null &&
+      !Number.isSafeInteger(input.expirationDeadlineMs)
+    ) {
+      throw new Error("expiration deadline must be a safe integer");
+    }
+    if (input.seedCommitment.length !== 32 || input.merkleRoot.length !== 32) {
+      throw new Error("round commitments must be 32 bytes");
+    }
+    if (
+      !Number.isInteger(input.merkleDepth) ||
+      input.merkleDepth < 0 ||
+      input.merkleDepth > MAX_MERKLE_DEPTH ||
+      input.merkleTreeSize !== 1n << BigInt(input.merkleDepth)
+    ) {
+      throw new Error("invalid round Merkle dimensions");
+    }
+    if (
+      this.requireMerkleProof &&
+      (input.merkleProof === undefined || input.merkleLeafIndex === undefined)
+    ) {
+      throw new Error("an authenticated Merkle proof is required");
+    }
+    if ((input.merkleProof === undefined) !== (input.merkleLeafIndex === undefined)) {
+      throw new Error("Merkle proof and leaf index must be supplied together");
+    }
+    if (
+      input.merkleProof !== undefined &&
+      !verifyMerkleProof(
+        input.seedCommitment,
+        input.merkleProof,
+        input.merkleDepth,
+        input.merkleLeafIndex as bigint | number,
+        input.merkleRoot,
+      )
+    ) {
+      throw new Error("Merkle proof does not match the committed root");
+    }
+    this.round = {
+      roundId: input.roundId,
+      phase: "betting",
+      seedCommitment: new Uint8Array(input.seedCommitment),
+      merkleRoot: new Uint8Array(input.merkleRoot),
+      merkleDepth: input.merkleDepth,
+      merkleTreeSize: input.merkleTreeSize,
+      startServerTimeMs: null,
+      expirationDeadlineMs: input.expirationDeadlineMs ?? null,
+      finalizationRequested: false,
+      finalizationRequestedAtMs: null,
+      crashBps: null,
+      instantCrash: null,
+      crashTimeMillis: null,
+      outcome: null,
+      payoutCapLamports: input.payoutCapLamports,
+      totalStakeLamports: 0n,
+      reservedPayoutLamports: 0n,
+      actualPayoutLamports: 0n,
+      betCount: 0n,
+      housePnlLamports: 0n,
+      settledBets: 0n,
+      refundedBets: 0n,
+      finalizedAtMs: null,
+    };
+    return this.snapshotRound();
+  }
+
+  start(seed: Uint8Array, startServerTimeMs = this.now()): TickProjection | null {
+    if (this.round?.phase !== "betting") {
+      throw new Error("round is not accepting a start");
+    }
+    if (!bytesEqual(seedCommitment(seed), this.round.seedCommitment)) {
+      throw new Error("seed does not match the round commitment");
+    }
+    const outcome = this.derive(seed, this.round.roundId);
+    this.round.phase = "running";
+    this.round.startServerTimeMs = startServerTimeMs;
+    this.round.outcome = outcome;
+    this.round.crashBps = outcome.crashBps;
+    this.round.instantCrash = outcome.instantCrash;
+    this.round.crashTimeMillis = outcome.crashTimeMillis;
+    return this.tick(startServerTimeMs);
+  }
+
+  tick(atMs = this.now()): TickProjection | null {
+    if (this.round?.phase !== "running" || this.round.startServerTimeMs === null) {
+      return null;
+    }
+    const elapsedMs = Math.max(0, atMs - this.round.startServerTimeMs);
+    const tick = Math.floor(elapsedMs / TICK_PERIOD_MS);
+    const multiplierBps = curveBps(elapsedMs);
+    return {
+      roundId: this.round.roundId,
+      tick,
+      elapsedMs,
+      multiplierBps,
+      curveRate: CURVE_RATE_PER_SECOND,
+      tickPeriodMs: TICK_PERIOD_MS,
+      shouldFinalize:
+        this.round.crashTimeMillis !== null && elapsedMs >= this.round.crashTimeMillis,
+      finalizationRequired:
+        this.round.crashTimeMillis !== null && elapsedMs >= this.round.crashTimeMillis,
+    };
+  }
+
+  requestFinalization(atMs = this.now()): EngineRound | null {
+    if (!this.round || this.round.finalizationRequested) return null;
+    const projection = this.tick(atMs);
+    if (!projection?.shouldFinalize) {
+      throw new Error("crash time has not elapsed");
+    }
+    this.round.phase = "awaiting_finalization";
+    this.round.finalizationRequested = true;
+    this.round.finalizationRequestedAtMs = atMs;
+    return this.snapshotRound();
+  }
+
+  confirmFinalizedFromChain(observation: FinalizationObservation): EngineRound {
+    if (!this.round) {
+      throw new Error("no round exists");
+    }
+    if (observation.roundId !== this.round.roundId) {
+      throw new Error("finalization observation does not match the active round");
+    }
+    if (
+      observation.instruction !== "finalize_round" ||
+      observation.status !== "finalized" ||
+      observation.signature.length === 0
+    ) {
+      throw new Error("invalid finalization observation");
+    }
+    if (observation.observedAtMs !== undefined && !Number.isSafeInteger(observation.observedAtMs)) {
+      throw new Error("finalization observation time is invalid");
+    }
+    if (
+      this.round.phase === "finalized" ||
+      this.round.phase === "settling" ||
+      this.round.phase === "settled"
+    ) {
+      return this.snapshotRound();
+    }
+    if (!this.round.finalizationRequested || this.round.phase !== "awaiting_finalization") {
+      throw new Error("round finalization was not requested");
+    }
+    if (
+      observation.observedAtMs !== undefined &&
+      this.round.finalizationRequestedAtMs !== null &&
+      observation.observedAtMs < this.round.finalizationRequestedAtMs
+    ) {
+      throw new Error("finalization observation predates the request");
+    }
+    this.round.phase = "finalized";
+    this.round.finalizedAtMs = observation.observedAtMs ?? this.now();
+    return this.snapshotRound();
+  }
+
+  settle(): EngineRound {
+    if (this.round?.phase !== "finalized") {
+      throw new Error("round is not finalized");
+    }
+    if (this.round.settledBets + this.round.refundedBets !== this.round.betCount) {
+      throw new Error("round has non-terminal bets");
+    }
+    if (this.round.reservedPayoutLamports !== 0n || this.bankroll.reservedPayoutLamports !== 0n) {
+      throw new Error("round has unreleased payout reserves");
+    }
+    this.round.phase = "settled";
+    return this.snapshotRound();
+  }
+
+  expire(atMs = this.now(), deadlineMs = this.round?.expirationDeadlineMs ?? null): EngineRound {
+    if (!this.round) {
+      throw new Error("no round exists");
+    }
+    if (this.round.phase !== "betting" && this.round.phase !== "running") {
+      throw new Error("round cannot expire from its current phase");
+    }
+    const effectiveDeadlineMs = deadlineMs ?? this.round.expirationDeadlineMs;
+    if (effectiveDeadlineMs !== null && !Number.isSafeInteger(effectiveDeadlineMs)) {
+      throw new Error("expiration deadline must be a safe integer");
+    }
+    if (effectiveDeadlineMs !== null && atMs < effectiveDeadlineMs) {
+      throw new Error("round expiration deadline has not elapsed");
+    }
+    this.round.phase = "expired";
+    this.round.finalizedAtMs = atMs;
+    return this.snapshotRound();
+  }
+
+  applyBet(input: { roundId: bigint; stakeLamports: bigint; autoCashoutBps: bigint }): void {
+    if (!this.round || this.round.roundId !== input.roundId || this.round.phase !== "betting") {
+      throw new Error("bet does not match the active betting round");
+    }
+    if (input.roundId < 0n || input.stakeLamports <= 0n) {
+      throw new Error("stake and round must be positive");
+    }
+    if (this.round.payoutCapLamports <= 0n) {
+      throw new Error("round payout cap must be positive");
+    }
+    if (
+      input.autoCashoutBps < MIN_AUTO_CASHOUT_BPS ||
+      input.autoCashoutBps > MAX_AUTO_CASHOUT_BPS
+    ) {
+      throw new Error("cashout is outside the supported range");
+    }
+    const maxPayout = (input.stakeLamports * input.autoCashoutBps) / BPS_DENOMINATOR;
+    if (maxPayout <= 0n) {
+      throw new Error("cashout reserve must be positive");
+    }
+    if (
+      maxPayout > this.round.payoutCapLamports ||
+      this.round.reservedPayoutLamports + maxPayout > this.round.payoutCapLamports
+    ) {
+      throw new Error("round payout cap exceeded");
+    }
+    this.round.betCount += 1n;
+    this.bankroll.vaultLamports += input.stakeLamports;
+    this.round.totalStakeLamports += input.stakeLamports;
+    this.round.reservedPayoutLamports += maxPayout;
+    this.bankroll.lockedLamports += input.stakeLamports;
+    this.bankroll.reservedPayoutLamports += maxPayout;
+    this.bankroll.totalStakeLamports += input.stakeLamports;
+  }
+
+  applySettlement(input: {
+    grossPayoutLamports: bigint;
+    stakeLamports: bigint;
+    reservedPayoutLamports: bigint;
+  }): void;
+  applySettlement(
+    grossPayoutLamports: bigint,
+    stakeLamports: bigint,
+    reservedPayoutLamports?: bigint,
+  ): void;
+  applySettlement(
+    inputOrGross:
+      | { grossPayoutLamports: bigint; stakeLamports: bigint; reservedPayoutLamports: bigint }
+      | bigint,
+    stakeLamports?: bigint,
+    reservedPayoutLamports?: bigint,
+  ): void {
+    const settlement =
+      typeof inputOrGross === "bigint"
+        ? {
+            grossPayoutLamports: inputOrGross,
+            stakeLamports: stakeLamports ?? 0n,
+            reservedPayoutLamports: reservedPayoutLamports ?? stakeLamports ?? 0n,
+          }
+        : inputOrGross;
+    if (!this.round || (this.round.phase !== "finalized" && this.round.phase !== "settling")) {
+      throw new Error("round is not finalized");
+    }
+    if (settlement.stakeLamports <= 0n || settlement.grossPayoutLamports < 0n) {
+      throw new Error("settlement amounts are invalid");
+    }
+    if (this.round.settledBets + this.round.refundedBets >= this.round.betCount) {
+      throw new Error("round has no pending bets");
+    }
+    if (
+      settlement.reservedPayoutLamports < 0n ||
+      settlement.reservedPayoutLamports > this.round.reservedPayoutLamports ||
+      settlement.grossPayoutLamports > settlement.reservedPayoutLamports
+    ) {
+      throw new Error("settlement reserve is invalid");
+    }
+    if (this.bankroll.reservedPayoutLamports < settlement.reservedPayoutLamports) {
+      throw new Error("bankroll reserve is invalid");
+    }
+    if (this.bankroll.lockedLamports < settlement.stakeLamports) {
+      throw new Error("bankroll locked balance is invalid");
+    }
+    if (this.bankroll.vaultLamports < settlement.grossPayoutLamports) {
+      throw new Error("bankroll vault balance is invalid");
+    }
+    const pnlDelta = settlement.stakeLamports - settlement.grossPayoutLamports;
+    this.bankroll.reservedPayoutLamports -= settlement.reservedPayoutLamports;
+    this.bankroll.lockedLamports -= settlement.stakeLamports;
+    this.bankroll.vaultLamports -= settlement.grossPayoutLamports;
+    this.bankroll.totalPaidLamports += settlement.grossPayoutLamports;
+    this.bankroll.housePnlLamports += pnlDelta;
+    this.round.reservedPayoutLamports -= settlement.reservedPayoutLamports;
+    this.round.actualPayoutLamports += settlement.grossPayoutLamports;
+    this.round.housePnlLamports += pnlDelta;
+    this.round.settledBets += 1n;
+  }
+
+  applyRefund(stakeLamports: bigint, reservedPayoutLamports: bigint): void {
+    if (this.round?.phase !== "expired") {
+      throw new Error("round cannot accept refunds");
+    }
+    if (stakeLamports <= 0n || reservedPayoutLamports < 0n) {
+      throw new Error("refund amounts are invalid");
+    }
+    if (this.round.settledBets + this.round.refundedBets >= this.round.betCount) {
+      throw new Error("round has no pending bets");
+    }
+    if (
+      reservedPayoutLamports > this.round.reservedPayoutLamports ||
+      stakeLamports > this.bankroll.lockedLamports ||
+      reservedPayoutLamports > this.bankroll.reservedPayoutLamports ||
+      stakeLamports > this.bankroll.vaultLamports
+    ) {
+      throw new Error("refund exceeds reserved balances");
+    }
+    this.round.reservedPayoutLamports -= reservedPayoutLamports;
+    this.round.refundedBets += 1n;
+    this.bankroll.reservedPayoutLamports -= reservedPayoutLamports;
+    this.bankroll.lockedLamports -= stakeLamports;
+    this.bankroll.vaultLamports -= stakeLamports;
+    this.bankroll.totalRefundedLamports += stakeLamports;
+  }
+
+  applyBankroll(input: Partial<typeof this.bankroll>): void {
+    this.bankroll = { ...this.bankroll, ...input };
+  }
+
+  snapshotRound(): EngineRound {
+    if (!this.round) {
+      throw new Error("no round exists");
+    }
+    const visibleOutcome = ["finalized", "settling", "settled"].includes(this.round.phase);
+    const { outcome: _outcome, ...round } = this.round;
+    return {
+      ...round,
+      seedCommitment: new Uint8Array(this.round.seedCommitment),
+      merkleRoot: new Uint8Array(this.round.merkleRoot),
+      crashBps: visibleOutcome ? this.round.crashBps : null,
+      instantCrash: visibleOutcome ? this.round.instantCrash : null,
+      crashTimeMillis: visibleOutcome ? this.round.crashTimeMillis : null,
+    };
+  }
+
+  snapshotData(): Record<string, unknown> {
+    if (!this.round) {
+      return {
+        phase: "betting",
+        round_id: null,
+        multiplier_bps: BPS_DENOMINATOR.toString(),
+        max_crash_bps: MAX_CRASH_BPS.toString(),
+      };
+    }
+    const visibleOutcome = ["finalized", "settling", "settled"].includes(this.round.phase);
+    return {
+      round_id: this.round.roundId.toString(),
+      phase: this.round.phase,
+      finalization_required: this.round.phase === "awaiting_finalization",
+      seed_commitment: Buffer.from(this.round.seedCommitment).toString("hex"),
+      merkle_root: Buffer.from(this.round.merkleRoot).toString("hex"),
+      merkle_depth: this.round.merkleDepth,
+      merkle_tree_size: this.round.merkleTreeSize.toString(),
+      start_server_time_ms: this.round.startServerTimeMs,
+      expiration_deadline_ms: this.round.expirationDeadlineMs,
+      crash_bps: visibleOutcome ? (this.round.crashBps?.toString() ?? null) : null,
+      instant_crash: visibleOutcome ? this.round.instantCrash : null,
+      crash_time_millis: visibleOutcome ? (this.round.crashTimeMillis?.toString() ?? null) : null,
+      max_payout_cap: this.round.payoutCapLamports.toString(),
+      payout_cap_bps: 100,
+      bet_count: this.round.betCount.toString(),
+      total_stake: this.round.totalStakeLamports.toString(),
+      reserved_payout: this.round.reservedPayoutLamports.toString(),
+      actual_payout: this.round.actualPayoutLamports.toString(),
+      house_pnl: this.round.housePnlLamports.toString(),
+      settled_bets: this.round.settledBets.toString(),
+      refunded_bets: this.round.refundedBets.toString(),
+      curve_version: "curve-exp-0.06-v1",
+    };
+  }
+}

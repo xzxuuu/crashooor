@@ -1,0 +1,23 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "preserve",
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "incremental": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "@crashooor/protocol": ["../../packages/protocol/src/index.ts"],
+      "@crashooor/protocol/*": ["../../packages/protocol/src/*"],
+      "@crashooor/chain": ["../../packages/chain/src/index.ts"],
+      "@crashooor/chain/*": ["../../packages/chain/src/*"]
+    },
+    "allowJs": true
+  },
+  "include": ["**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}

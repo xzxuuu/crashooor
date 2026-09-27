@@ -1,0 +1,417 @@
+import { describe, expect, test } from "bun:test";
+import { type Address, getAddressEncoder } from "@solana/kit";
+import {
+  accountDiscriminator,
+  buildCancelWithdraw,
+  buildCloseBetting,
+  buildCommitGameRound,
+  buildCompleteRound,
+  buildDeposit,
+  buildExpireRound,
+  buildFinalizeRound,
+  buildIdlInstruction,
+  buildInitializeHouse,
+  buildInitializeSeedBatch,
+  buildPlaceBet,
+  buildRefundExpiredRound,
+  buildRequestWithdraw,
+  buildSettleCashout,
+  buildSweepHouse,
+  buildWithdraw,
+  decodeAccount,
+  deriveAllPdas,
+  deriveAssociatedTokenAddress,
+  deriveGameRound,
+  ERROR_NAMES,
+  errorCode,
+  errorCodes,
+  getInstruction,
+  IDL,
+  INSTRUCTION_NAMES,
+  instructionDiscriminator,
+  PROGRAM_ID,
+  TOKEN_PROGRAM_ADDRESS,
+} from "../src";
+
+const player = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd" as Address;
+
+function u64(value: bigint): Uint8Array {
+  const output = new Uint8Array(8);
+  let remaining = value;
+  for (let index = 0; index < 8; index += 1) {
+    output[index] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+  return output;
+}
+
+function u32(value: number): Uint8Array {
+  const output = new Uint8Array(4);
+  new DataView(output.buffer).setUint32(0, value, true);
+  return output;
+}
+
+function i64(value: bigint): Uint8Array {
+  const output = new Uint8Array(8);
+  new DataView(output.buffer).setBigInt64(0, value, true);
+  return output;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    output.set(part, offset);
+    offset += part.length;
+  }
+  return output;
+}
+
+describe("canonical chain package", () => {
+  test("uses the checked-in IDL and canonical program ID", () => {
+    expect(PROGRAM_ID).toBe("8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd");
+    expect(IDL.address).toBe(PROGRAM_ID);
+    expect(IDL.instructions.map((instruction) => instruction.name)).toContain("close_betting");
+    expect(IDL.instructions.map((instruction) => instruction.name)).toContain("complete_round");
+  });
+
+  test("derives distinct round and user-bet PDAs", async () => {
+    const pdas = await deriveAllPdas(7n, player, player);
+    expect(pdas.gameRound[0]).not.toBe(pdas.userBet[0]);
+    expect(pdas.houseBankroll[0]).not.toBe(pdas.houseBankrollVault[0]);
+    expect((await deriveGameRound(7n))[0]).toBe(pdas.gameRound[0]);
+    expect((await deriveGameRound(8n))[0]).not.toBe(pdas.gameRound[0]);
+  });
+
+  test("derives associated token addresses from an independent reference", async () => {
+    const owner = "7AxWF4HokBweSqMQshwBMP43of7j6GpXHuBDGT452B5f";
+    const mint = "7nnJ3zh6bYy1kQzu61eMiGYpRC1dbnhnA6vHRWwEtHxf";
+    const reference = await deriveAssociatedTokenAddress(owner, mint);
+    expect(String(reference[0])).toBe("4YZwNU6MPK78aKH5wY2GHk1pbpJyiSui64f46DbVJgvX");
+    expect(reference[1]).toBe(255);
+    const explicit = await deriveAssociatedTokenAddress(owner, mint, TOKEN_PROGRAM_ADDRESS);
+    expect(String(explicit[0])).toBe(String(reference[0]));
+    const other = await deriveAssociatedTokenAddress(
+      owner,
+      "8iZHeB6WNubYFantsjCm3CB43hdM12oXdofZZHingr3B",
+    );
+    expect(String(other[0])).not.toBe(String(reference[0]));
+    const otherOwner = await deriveAssociatedTokenAddress(player, mint);
+    expect(String(otherOwner[0])).not.toBe(String(reference[0]));
+  });
+
+  test("builds instruction data from IDL discriminators", () => {
+    const close = buildCloseBetting({ round: player, roundId: 9n });
+    expect(String(close.programAddress)).toBe(IDL.address);
+    expect(Array.from(close.data?.slice(0, 8) ?? [])).toEqual(
+      Array.from(instructionDiscriminator("close_betting")),
+    );
+    expect(Array.from(close.data?.slice(8) ?? [])).toEqual(Array.from(u64(9n)));
+    expect(String(close.accounts?.[0].address)).toBe(player);
+    expect(close.accounts?.[0].role).toBe(1);
+  });
+
+  test("encodes commit arguments including a 24-level proof", () => {
+    const siblings = Array.from({ length: 24 }, () => new Uint8Array(32).fill(2));
+    const commitment = new Uint8Array(32).fill(3);
+    const instruction = buildCommitGameRound({
+      payer: player,
+      house: player,
+      authority: player,
+      vault: player,
+      round: player,
+      roundId: 4n,
+      seedCommitment: commitment,
+      merkleSiblings: siblings,
+      bettingDurationSeconds: 30n,
+    });
+    expect(Array.from(instruction.data?.slice(0, 8) ?? [])).toEqual(
+      Array.from(instructionDiscriminator("commit_game_round")),
+    );
+    expect(instruction.data?.length).toBe(8 + 8 + 32 + 24 * 32 + 8);
+    expect(instruction.accounts?.map((account) => account.role)).toEqual([3, 1, 2, 1, 1, 0]);
+  });
+
+  test("decodes a Borsh GameRound account in Anchor field order", () => {
+    const data = concat(
+      accountDiscriminator("GameRound"),
+      new Uint8Array([1, 2]),
+      u64(12n),
+      new Uint8Array([2]),
+      new Uint8Array(getAddressEncoder().encode(player)),
+      new Uint8Array(32).fill(3),
+      new Uint8Array(32).fill(4),
+      u64(13n),
+      new Uint8Array([24]),
+      u64(16_777_216n),
+      ...Array.from({ length: 24 }, () => new Uint8Array(32).fill(5)),
+      u32(13),
+      i64(1n),
+      i64(2n),
+      i64(3n),
+      i64(4n),
+      u64(5n),
+      u64(6n),
+      u64(7n),
+      u64(8n),
+      u64(9n),
+      new Uint8Array(16),
+      u64(10n),
+      u64(11n),
+      u64(12n),
+      new Uint8Array(32).fill(6),
+      u64(123n),
+      u32(12_345),
+      new Uint8Array([0]),
+      u64(1_000n),
+      i64(5n),
+    );
+    const decoded = decodeAccount("GameRound", data);
+    expect(decoded).toMatchObject({
+      version: 1,
+      bump: 2,
+      roundId: 12n,
+      state: "Finalized",
+      merkleLeafIndex: 13n,
+      merkleDepth: 24,
+      merkleTreeSize: 16_777_216n,
+      crashBps: 12_345,
+    });
+  });
+
+  test("decodes a Borsh UserBet account using the IDL discriminator", () => {
+    const data = concat(
+      accountDiscriminator("UserBet"),
+      new Uint8Array([1, 2]),
+      u64(12n),
+      new Uint8Array(getAddressEncoder().encode(player)),
+      u64(1000n),
+      u32(15_000),
+      u64(1500n),
+      new Uint8Array([0]),
+      new Uint8Array(8),
+    );
+    const decoded = decodeAccount("UserBet", data);
+    expect(decoded).toMatchObject({
+      version: 1,
+      bump: 2,
+      roundId: 12n,
+      stakeLamports: 1_000n,
+      autoCashoutBps: 15_000,
+      status: "Pending",
+    });
+  });
+
+  test("decodes a Borsh WithdrawalRequest account in Anchor field order", () => {
+    const data = concat(
+      accountDiscriminator("WithdrawalRequest"),
+      new Uint8Array([1, 2]),
+      new Uint8Array(getAddressEncoder().encode(player)),
+      u64(1_000n),
+      i64(1_700_000_000n),
+      i64(1_700_086_400n),
+      new Uint8Array([0]),
+    );
+    const decoded = decodeAccount("WithdrawalRequest", data);
+    expect(decoded).toMatchObject({
+      version: 1,
+      bump: 2,
+      owner: player,
+      amount: 1_000n,
+      requestedAt: 1_700_000_000n,
+      unlockAt: 1_700_086_400n,
+      state: "Requested",
+    });
+  });
+
+  test("rejects unknown instruction and account inputs", () => {
+    expect(() =>
+      buildIdlInstruction("close_betting", { round: player, unknown: player } as never, {
+        round_id: 1n,
+      }),
+    ).toThrow();
+  });
+
+  test("exposes every program error code from the IDL", () => {
+    expect(errorCode("ZeroAmount")).toBe(6000);
+    expect(errorCode("NoHouseSurplus")).toBe(6045);
+    expect(errorCodes(["BettingStillOpen", "FinalizationTooEarly"])).toEqual(new Set([6014, 6015]));
+    expect(() => errorCode("NotAnError")).toThrow();
+    expect(ERROR_NAMES).toContain("ActiveRoundExists");
+  });
+
+  test("every builder supplies the full IDL account list for its instruction", () => {
+    const address = "11111111111111111111111111111112" as Address;
+    const bytes = new Uint8Array(32).fill(1);
+    const signer = { address, publicKey: null, signTransaction: async () => ({}) };
+    const signers = { address, signer } as never;
+    const built: Array<[string, { accounts?: readonly unknown[] }]> = [
+      [
+        "initialize_house",
+        buildInitializeHouse({
+          payer: signers,
+          authority: signers,
+          house: address,
+          vault: address,
+          hsol_mint: address,
+          minRoundDurationSeconds: 1n,
+          finalizationTimeoutSeconds: 5n,
+        }),
+      ],
+      [
+        "deposit",
+        buildDeposit({
+          depositor: signers,
+          recipient: address,
+          house: address,
+          vault: address,
+          hsol_mint: address,
+          amount: 1n,
+        }),
+      ],
+      [
+        "sweep_house",
+        buildSweepHouse({
+          authority: signers,
+          beneficiary: signers,
+          house: address,
+          vault: address,
+          hsol_mint: address,
+        }),
+      ],
+      [
+        "initialize_seed_batch",
+        buildInitializeSeedBatch({
+          house: address,
+          authority: signers,
+          root: bytes,
+          startIndex: 0n,
+          leafCount: 1n,
+          depth: 0,
+        }),
+      ],
+      [
+        "commit_game_round",
+        buildCommitGameRound({
+          payer: signers,
+          authority: signers,
+          house: address,
+          vault: address,
+          round: address,
+          roundId: 0n,
+          seedCommitment: bytes,
+          merkleSiblings: Array.from({ length: 24 }, () => bytes),
+          bettingDurationSeconds: 1n,
+        }),
+      ],
+      ["close_betting", buildCloseBetting({ round: address, roundId: 0n })],
+      [
+        "finalize_round",
+        buildFinalizeRound({
+          house: address,
+          authority: signers,
+          round: address,
+          roundId: 0n,
+          seed: bytes,
+        }),
+      ],
+      [
+        "place_bet",
+        buildPlaceBet({
+          player: signers,
+          house: address,
+          round: address,
+          vault: address,
+          hsol_mint: address,
+          bet: address,
+          roundId: 0n,
+          stakeLamports: 1n,
+          autoCashoutBps: 10_000,
+        }),
+      ],
+      [
+        "settle_cashout",
+        buildSettleCashout({
+          house: address,
+          round: address,
+          bet: address,
+          vault: address,
+          hsol_mint: address,
+          player: address,
+          roundId: 0n,
+        }),
+      ],
+      ["expire_round", buildExpireRound({ house: address, round: address, roundId: 0n })],
+      ["complete_round", buildCompleteRound({ house: address, round: address, roundId: 0n })],
+      [
+        "refund_expired_round",
+        buildRefundExpiredRound({
+          house: address,
+          round: address,
+          bet: address,
+          vault: address,
+          hsol_mint: address,
+          player: address,
+          roundId: 0n,
+        }),
+      ],
+      [
+        "request_withdraw",
+        buildRequestWithdraw({
+          owner: signers,
+          house: address,
+          vault: address,
+          hsol_mint: address,
+          owner_hsol: address,
+          escrow: address,
+          escrow_hsol: address,
+          request: address,
+          amount: 1n,
+        }),
+      ],
+      [
+        "cancel_withdraw",
+        buildCancelWithdraw({
+          house: address,
+          request: address,
+          owner: signers,
+          hsol_mint: address,
+          escrow_hsol: address,
+          owner_hsol: address,
+          escrow: address,
+        }),
+      ],
+      [
+        "withdraw",
+        buildWithdraw({
+          house: address,
+          request: address,
+          owner: signers,
+          hsol_mint: address,
+          vault: address,
+          escrow: address,
+          escrow_hsol: address,
+        }),
+      ],
+    ];
+    expect(built.map(([name]) => name).sort()).toEqual(INSTRUCTION_NAMES.slice().sort());
+    for (const [name, instruction] of built) {
+      const expected = getInstruction(name);
+      expect(`${name}:${instruction.accounts?.length ?? 0}`).toBe(
+        `${name}:${expected.accounts.length}`,
+      );
+    }
+  });
+
+  test("requires the sweep and expiry instructions in the canonical IDL", () => {
+    for (const name of [
+      "sweep_house",
+      "expire_round",
+      "refund_expired_round",
+      "complete_round",
+    ] as const) {
+      expect(INSTRUCTION_NAMES).toContain(name);
+    }
+    expect(instructionDiscriminator("sweep_house")).toHaveLength(8);
+  });
+});

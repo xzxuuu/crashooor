@@ -1,0 +1,168 @@
+import { describe, expect, test } from "bun:test";
+import { JobStore, Relayer, RelayerWorker } from "../src";
+import { createRelayerServer } from "../src/server";
+
+describe("relayer HTTP service", () => {
+  test("enqueues and retrieves durable jobs", async () => {
+    const store = new JobStore();
+    const server = createRelayerServer(store, 0);
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.port}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          idempotencyKey: "http-key",
+          action: "close_betting",
+          roundId: "4",
+          payload: {},
+        }),
+      });
+      expect(response.status).toBe(201);
+      const jobResponse = await fetch(`http://127.0.0.1:${server.port}/jobs/http-key`);
+      expect(jobResponse.status).toBe(200);
+      const body = (await jobResponse.json()) as { job: { action: string } };
+      expect(body.job.action).toBe("close_betting");
+    } finally {
+      server.stop(true);
+      store.close();
+    }
+  });
+
+  test("protects writes and redacts signed transaction bytes", async () => {
+    const store = new JobStore();
+    const server = createRelayerServer(store, 0, { adminToken: "secret" });
+    try {
+      const unauthorized = await fetch(`http://127.0.0.1:${server.port}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          idempotencyKey: "auth",
+          action: "close_betting",
+          payload: { seed: "private", amount: 1 },
+        }),
+      });
+      expect(unauthorized.status).toBe(401);
+      const authorized = await fetch(`http://127.0.0.1:${server.port}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer secret" },
+        body: JSON.stringify({
+          idempotencyKey: "auth",
+          action: "close_betting",
+          payload: { seed: "private", amount: 1 },
+        }),
+      });
+      expect(authorized.status).toBe(201);
+      const conflict = await fetch(`http://127.0.0.1:${server.port}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer secret" },
+        body: JSON.stringify({
+          idempotencyKey: "auth",
+          action: "close_betting",
+          payload: { seed: "different", amount: 1 },
+        }),
+      });
+      expect(conflict.status).toBe(409);
+      const job = store.get("auth");
+      if (!job) throw new Error("expected job");
+      store.markSigned(job, {
+        signature: "sig",
+        blockhash: "hash",
+        lastValidBlockHeight: 10n,
+        transaction: "signed-bytes",
+      });
+      const unauthorizedRead = await fetch(`http://127.0.0.1:${server.port}/jobs/auth`);
+      expect(unauthorizedRead.status).toBe(401);
+      const response = await fetch(`http://127.0.0.1:${server.port}/jobs/auth`, {
+        headers: { authorization: "Bearer secret" },
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { job: Record<string, unknown> };
+      expect(body.job).not.toHaveProperty("signedTransaction");
+      expect(body.job).not.toHaveProperty("signature");
+      expect(body.job).not.toHaveProperty("blockhash");
+      expect(body.job).not.toHaveProperty("lastValidBlockHeight");
+      expect((body.job.payload as Record<string, unknown>).seed).toBe("[redacted]");
+      expect((body.job.payload as Record<string, unknown>).amount).toBe(1);
+    } finally {
+      server.stop(true);
+      store.close();
+    }
+  });
+
+  test("starts an injected worker", async () => {
+    const store = new JobStore();
+    let calls = 0;
+    const worker = new RelayerWorker({
+      relayer: {
+        processNext: async () => {
+          calls += 1;
+          return null;
+        },
+      },
+      pollIntervalMs: 60_000,
+    });
+    const server = createRelayerServer(store, 0, { worker });
+    try {
+      await Bun.sleep(0);
+      const health = (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()) as {
+        workerConfigured: boolean;
+      };
+      expect(health.workerConfigured).toBe(true);
+      expect(calls).toBeGreaterThan(0);
+    } finally {
+      await worker.stop();
+      server.stop(true);
+      store.close();
+    }
+  });
+
+  test("does not start a worker without an instruction resolver", async () => {
+    const store = new JobStore();
+    const relayer = new Relayer({
+      store,
+      rpc: {} as never,
+      executor: { buildAndSign: async () => Promise.reject(new Error("unused")) },
+    });
+    store.enqueue({ idempotencyKey: "idle", action: "close_betting", roundId: 1n, payload: {} });
+    const server = createRelayerServer(store, 0, { relayer });
+    try {
+      await Bun.sleep(30);
+      const health = (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()) as {
+        workerConfigured: boolean;
+        instructionResolver: boolean;
+      };
+      expect(health.instructionResolver).toBe(false);
+      expect(health.workerConfigured).toBe(false);
+      expect(server.relayerWorker).toBeNull();
+      expect(store.get("idle")?.status).toBe("pending");
+      expect(store.get("idle")?.attempts).toBe(0);
+    } finally {
+      server.stop(true);
+      store.close();
+    }
+  });
+
+  test("requires a token for non-loopback hosts", () => {
+    const store = new JobStore();
+    expect(() => createRelayerServer(store, 0, { hostname: "0.0.0.0" })).toThrow("admin token");
+    store.close();
+  });
+
+  test("rejects invalid actions and statuses", async () => {
+    const store = new JobStore();
+    const server = createRelayerServer(store, 0);
+    try {
+      const actionResponse = await fetch(`http://127.0.0.1:${server.port}/jobs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ idempotencyKey: "bad", action: "unknown", payload: {} }),
+      });
+      expect(actionResponse.status).toBe(400);
+      const statusResponse = await fetch(`http://127.0.0.1:${server.port}/jobs?status=unknown`);
+      expect(statusResponse.status).toBe(400);
+    } finally {
+      server.stop(true);
+      store.close();
+    }
+  });
+});

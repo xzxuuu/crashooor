@@ -1,0 +1,251 @@
+import { timingSafeEqual } from "node:crypto";
+import {
+  isJobAction,
+  JOB_ACTIONS,
+  type JobAction,
+  JobConflictError,
+  type JobRecord,
+  type JobStatus,
+  type JobStore,
+} from "./jobs";
+import { createRelayerRuntime, RelayerConfigurationError } from "./runtime";
+import type { Relayer } from "./submitter";
+import { RelayerWorker } from "./worker";
+
+const _ACTIONS = new Set<string>(JOB_ACTIONS);
+const STATUSES = new Set<JobStatus>([
+  "pending",
+  "processing",
+  "submitted",
+  "confirmed",
+  "finalized",
+  "retry",
+  "expired_unknown",
+  "failed",
+]);
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonResponse(value: unknown, status = 200): Response {
+  return Response.json(value, { status });
+}
+
+function errorResponse(message: string, status: number): Response {
+  return jsonResponse({ error: message }, status);
+}
+
+export type RelayerServerOptions = {
+  adminToken?: string;
+  hostname?: string;
+  allowInsecureDevelopment?: boolean;
+  relayer?: Relayer;
+  worker?: RelayerWorker;
+  workerPollIntervalMs?: number;
+};
+
+type PublicJob = Omit<
+  JobRecord,
+  "payload" | "signature" | "blockhash" | "lastValidBlockHeight" | "signedTransaction"
+> & { payload: Record<string, unknown> };
+
+function redactPayload(value: unknown, key = ""): unknown {
+  if (/(commitment|mnemonic|private|proof|raw|secret|seed|signature|transaction)/i.test(key)) {
+    return "[redacted]";
+  }
+  if (Array.isArray(value)) return value.map((entry) => redactPayload(entry));
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([entryKey, entry]) => [entryKey, redactPayload(entry, entryKey)]),
+    );
+  }
+  return value;
+}
+
+function publicJob(job: JobRecord): PublicJob {
+  const { payload, signature, blockhash, lastValidBlockHeight, signedTransaction, ...output } = job;
+  void signature;
+  void blockhash;
+  void lastValidBlockHeight;
+  void signedTransaction;
+  return { ...output, payload: redactPayload(payload) as Record<string, unknown> };
+}
+
+function authorized(request: Request, token: string | undefined): boolean {
+  if (!token) return true;
+  const authorization = request.headers.get("authorization");
+  const header = authorization?.startsWith("Bearer ")
+    ? authorization.slice(7)
+    : request.headers.get("x-admin-token");
+  if (!header) return false;
+  const expected = Buffer.from(token);
+  const supplied = Buffer.from(header);
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+}
+
+export type RelayerHttpServer = ReturnType<typeof Bun.serve> & {
+  relayerWorker: RelayerWorker | null;
+};
+
+export function createRelayerServer(
+  store: JobStore,
+  port = Number(Bun.env.RELAYER_PORT ?? 8788),
+  options: RelayerServerOptions = {},
+) {
+  if (!Number.isInteger(port) || port < 0 || port > 65_535)
+    throw new Error("relayer port is invalid");
+  const adminToken = options.adminToken ?? Bun.env.RELAYER_ADMIN_TOKEN;
+  const hostname = options.hostname ?? Bun.env.RELAYER_HOST ?? "127.0.0.1";
+  const allowInsecureDevelopment =
+    options.allowInsecureDevelopment ?? Bun.env.RELAYER_INSECURE_DEVELOPMENT === "1";
+  if (
+    !adminToken &&
+    !["127.0.0.1", "localhost", "::1"].includes(hostname) &&
+    !allowInsecureDevelopment
+  ) {
+    throw new Error("admin token is required for non-loopback relayer hosts");
+  }
+  const configuredRelayer = options.relayer;
+  const executable = configuredRelayer?.hasInstructionResolver === true;
+  const worker =
+    options.worker ??
+    (executable && configuredRelayer
+      ? new RelayerWorker({
+          relayer: configuredRelayer,
+          pollIntervalMs: options.workerPollIntervalMs,
+        })
+      : undefined);
+  worker?.start();
+  const server = Bun.serve({
+    hostname,
+    port,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/health" && request.method === "GET") {
+        const ready = worker !== undefined;
+        return jsonResponse(
+          {
+            ok: ready,
+            service: "relayer",
+            workerConfigured: ready,
+            instructionResolver: options.relayer?.hasInstructionResolver ?? false,
+          },
+          ready ? 200 : 503,
+        );
+      }
+      if (url.pathname === "/jobs" && request.method === "GET") {
+        if (!authorized(request, adminToken))
+          return errorResponse("admin authorization required", 401);
+        const requestedStatus = url.searchParams.get("status") ?? "pending";
+        if (!STATUSES.has(requestedStatus as JobStatus))
+          return errorResponse("invalid job status", 400);
+        return jsonResponse({
+          jobs: store.listByStatus(requestedStatus as JobStatus).map(publicJob),
+        });
+      }
+      if (url.pathname === "/jobs" && request.method === "POST") {
+        if (!authorized(request, adminToken))
+          return errorResponse("admin authorization required", 401);
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return errorResponse("request body must be JSON", 400);
+        }
+        if (!isRecord(body)) return errorResponse("request body must be an object", 400);
+        const action = body.action;
+        const idempotencyKey = body.idempotencyKey;
+        const payload = body.payload;
+        if (!isJobAction(action)) {
+          return errorResponse("invalid job action", 400);
+        }
+        if (
+          typeof idempotencyKey !== "string" ||
+          idempotencyKey.length < 1 ||
+          idempotencyKey.length > 256
+        ) {
+          return errorResponse("invalid idempotency key", 400);
+        }
+        if (!isRecord(payload)) return errorResponse("payload must be an object", 400);
+        const roundId = body.roundId;
+        let normalizedRoundId: bigint | number | null | undefined;
+        if (roundId === undefined || roundId === null) {
+          normalizedRoundId = roundId;
+        } else if (typeof roundId === "number" && Number.isSafeInteger(roundId) && roundId >= 0) {
+          normalizedRoundId = roundId;
+        } else if (typeof roundId === "string" && /^(0|[1-9][0-9]*)$/.test(roundId)) {
+          normalizedRoundId = BigInt(roundId);
+        } else {
+          return errorResponse("roundId must be a non-negative integer", 400);
+        }
+        const player = body.player;
+        if (player !== undefined && player !== null && typeof player !== "string") {
+          return errorResponse("player must be a string or null", 400);
+        }
+        let job: JobRecord;
+        try {
+          job = store.enqueue({
+            idempotencyKey,
+            action: action as JobAction,
+            roundId: normalizedRoundId,
+            player: player as string | null | undefined,
+            payload,
+          });
+        } catch (error) {
+          if (error instanceof JobConflictError) {
+            return errorResponse(error.message, 409);
+          }
+          throw error;
+        }
+        return jsonResponse({ job: publicJob(job), workerConfigured: worker !== undefined }, 201);
+      }
+      const match = url.pathname.match(/^\/jobs\/([^/]+)$/);
+      if (match && request.method === "GET") {
+        if (!authorized(request, adminToken))
+          return errorResponse("admin authorization required", 401);
+        let key: string;
+        try {
+          key = decodeURIComponent(match[1]);
+        } catch {
+          return errorResponse("invalid job key", 400);
+        }
+        const job = store.get(key);
+        return job ? jsonResponse({ job: publicJob(job) }) : errorResponse("job not found", 404);
+      }
+      return errorResponse("not found", 404);
+    },
+  });
+  const result = server as RelayerHttpServer;
+  result.relayerWorker = worker ?? null;
+  return result;
+}
+
+if (import.meta.main) {
+  if (!Bun.env.RELAYER_RPC_URL) {
+    throw new RelayerConfigurationError("RELAYER_RPC_URL is required to start the relayer");
+  }
+  const runtime = await createRelayerRuntime(Bun.env);
+  const server = createRelayerServer(runtime.store, Number(Bun.env.RELAYER_PORT ?? 8788), {
+    relayer: runtime.relayer,
+  });
+  if (!runtime.relayer.hasInstructionResolver) {
+    console.warn(
+      "relayer started without RELAYER_AUTHORITY_KEYPAIR: job execution is disabled until a signer is configured",
+    );
+  }
+  let closed = false;
+  const shutdown = () => {
+    if (closed) return;
+    closed = true;
+    void (async () => {
+      await server.relayerWorker?.stop();
+      server.stop(true);
+      runtime.close();
+    })();
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+}

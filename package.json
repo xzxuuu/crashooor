@@ -1,0 +1,49 @@
+{
+  "name": "crash-bankroll",
+  "private": true,
+  "packageManager": "bun@1.4.2",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck:web": "bun run --cwd apps/web typecheck",
+    "lint": "biome check .",
+    "test": "bun test",
+    "test:protocol": "bun test packages/protocol/test",
+    "test:chain": "bun test packages/chain/test",
+    "test:web": "bun test apps/web/test",
+    "test:engine": "bun test services/engine/test",
+    "test:relayer": "bun test services/relayer/test",
+    "test:goldens": "bun test packages/protocol/test/outcome.test.ts packages/chain/test/chain.test.ts",
+    "seed:generate": "bun run scripts/generate-seeds.ts",
+    "seed:proof": "bun run scripts/generate-proof.ts",
+    "seed:manifest": "bun run scripts/generate-manifest.ts",
+    "dev:engine": "bun run services/engine/src/server.ts",
+    "dev:relayer": "bun run services/relayer/src/server.ts",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build:web": "bun run --cwd apps/web build",
+    "smoke:local": "bash scripts/local-e2e.sh",
+    "smoke:relayer": "bun run scripts/relayer-e2e.ts",
+    "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets -- -D warnings",
+    "check:program": "bun run scripts/check-program.ts",
+    "check:deploy": "bun run scripts/check-deploy.ts",
+    "deploy:program": "bun run scripts/deploy-program.ts",
+    "check": "bun run typecheck && bun run typecheck:web && bun run lint && bun test && bun run check:rust && bun run check:program && bun run check:deploy"
+  },
+  "dependencies": {
+    "@solana-program/system": "0.15.0",
+    "@solana-program/token": "0.17.0",
+    "@solana/kit": "8.3.0",
+    "@solana/kit-plugin-rpc": "0.19.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.14",
+    "@types/bun": "1.4.2",
+    "litesvm": "^1.4.1",
+    "typescript": "5.9.3"
+  }
+}

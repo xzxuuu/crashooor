@@ -1,0 +1,17 @@
+[toolchain]
+anchor_version = "1.2.0"
+solana_version = "3.1.10"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+crash_bankroll = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd"
+
+[provider]
+cluster = "Localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test --workspace"

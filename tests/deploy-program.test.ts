@@ -1,0 +1,208 @@
+import { describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DeployError,
+  deployProgram,
+  estimateDeployRent,
+  readProgramKeypair,
+} from "../scripts/deploy-program";
+
+async function keypairFile(): Promise<{ path: string; address: string }> {
+  const directory = await mkdtemp(join(tmpdir(), "deploy-keypair-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const bytes = [...pkcs8.subarray(pkcs8.length - 32), ...spki.subarray(spki.length - 32)];
+  const path = join(directory, "program.json");
+  await writeFile(path, JSON.stringify(Array.from(bytes)));
+  const { getAddressDecoder } = await import("@solana/kit");
+  const address = String(getAddressDecoder().decode(Uint8Array.from(bytes).slice(32, 64)));
+  return { path, address };
+}
+
+describe("program deployment", () => {
+  test("reads the address a keypair controls", async () => {
+    const { path, address } = await keypairFile();
+    expect(await readProgramKeypair(path)).toBe(address);
+  });
+
+  test("rejects a file that is not a solana keypair", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "deploy-keypair-"));
+    const path = join(directory, "broken.json");
+    await writeFile(path, JSON.stringify([1, 2, 3]));
+    await expect(readProgramKeypair(path)).rejects.toBeInstanceOf(DeployError);
+  });
+
+  test("peaks at the buffer plus program data rent", async () => {
+    const rent = await estimateDeployRent("target/deploy/crash_bankroll.so");
+    const size = (await readFile("target/deploy/crash_bankroll.so")).byteLength;
+    const perByte = 3480 * 2;
+    expect(rent.peakLamports).toBe(rent.bufferLamports + rent.programDataLamports);
+    expect(rent.programDataLamports).toBe((128 + size + 45) * perByte);
+    expect(rent.bufferLamports).toBe((128 + size + 4) * perByte);
+    expect(rent.peakLamports).toBeGreaterThan(rent.programDataLamports);
+  });
+
+  test("refuses to deploy with a keypair for another program", async () => {
+    const { path } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: "11111111111111111111111111111111",
+        run: async () => ({ code: 0, stdout: "", stderr: "" }),
+      }),
+    ).rejects.toBeInstanceOf(DeployError);
+  });
+
+  test("refuses to deploy from an unfunded account", async () => {
+    const { path, address } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: address,
+        run: async () => ({ code: 0, stdout: "0 SOL\n", stderr: "" }),
+      }),
+    ).rejects.toThrow(/holds no sol/);
+  });
+
+  test("refuses to deploy below the rent the program needs", async () => {
+    const { path, address } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: address,
+        run: async () => ({ code: 0, stdout: "1 SOL\n", stderr: "" }),
+      }),
+    ).rejects.toThrow(/peaks at .* SOL of rent \(.* upload buffer plus .* program data account\)/);
+  });
+
+  test("uploads and verifies when the account can pay the rent", async () => {
+    const { path, address } = await keypairFile();
+    const calls: string[][] = [];
+    const verified: [string, number][] = [];
+    const result = await deployProgram({
+      url: "devnet",
+      keypairPath: path,
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: address,
+      run: async (command, args) => {
+        calls.push([command, ...args]);
+        if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+        if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+        if (args.includes("deploy")) {
+          return { code: 0, stdout: "Program 1111 loaded\nsig: 5x\n", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      verify: async (_url, programId, expectedDataLength) => {
+        verified.push([programId, expectedDataLength]);
+        return { authority: address, dataLength: expectedDataLength, bufferClosed: true };
+      },
+    });
+    expect(result.programId).toBe(address);
+    expect(result.signature).toBe("sig: 5x");
+    expect(result.dataLength).toBe(546000);
+    expect(result.authority).toBe(address);
+    expect(result.bufferClosed).toBe(true);
+    expect(calls.some((call) => call.includes("program") && call.includes("deploy"))).toBe(true);
+    expect(verified).toEqual([[address, 546000]]);
+  });
+
+  test("fails when the live program is a different build", async () => {
+    const { path, address } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: address,
+        run: async (_command, args) => {
+          if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+          if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+          return { code: 0, stdout: "Program 1111 loaded\nsig: 5x\n", stderr: "" };
+        },
+        verify: async () => {
+          throw new DeployError(
+            "verify",
+            "the deployed program holds 672312 bytes of code but the artifact is 546000 bytes; the cluster is running a different build",
+          );
+        },
+      }),
+    ).rejects.toThrow(/running a different build/);
+  });
+
+  test("refuses a program address that already holds a non program account", async () => {
+    const { path, address } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: address,
+        run: async (_command, args) => {
+          if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+          if (args[0] === "account") {
+            return { code: 0, stdout: "Owner: 11111111111111111111111111111111\n", stderr: "" };
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        },
+      }),
+    ).rejects.toThrow(/never be drained below the rent floor/);
+  });
+
+  test("passes the fee payer through to the upload", async () => {
+    const { path, address } = await keypairFile();
+    const fee = await keypairFile();
+    const calls: string[][] = [];
+    await deployProgram({
+      url: "devnet",
+      keypairPath: path,
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: address,
+      feePayerPath: fee.path,
+      run: async (command, args) => {
+        calls.push([command, ...args]);
+        if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+        if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+        if (args.includes("deploy")) return { code: 0, stdout: "sig: 7g\n", stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      verify: async (_url, _programId, expectedDataLength) => ({
+        authority: address,
+        dataLength: expectedDataLength,
+        bufferClosed: true,
+      }),
+    });
+    const upload = calls.find((call) => call.includes("deploy"));
+    expect(upload).toContain("--fee-payer");
+    expect(upload).toContain(fee.path);
+    const balance = calls.find((call) => call.includes("balance"));
+    expect(balance).toContain(fee.address);
+  });
+
+  test("surfaces an upload failure", async () => {
+    const { path, address } = await keypairFile();
+    await expect(
+      deployProgram({
+        url: "devnet",
+        keypairPath: path,
+        programPath: "target/deploy/crash_bankroll.so",
+        programId: address,
+        run: async (_command, args) => {
+          if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+          if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+          return { code: 1, stdout: "", stderr: "insufficient funds for rent" };
+        },
+      }),
+    ).rejects.toThrow(/insufficient funds for rent/);
+  });
+});

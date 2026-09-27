@@ -1,0 +1,59 @@
+import { describe, expect, test } from "bun:test";
+import {
+  bankrollHeadroom,
+  formatBaseUnits,
+  formatCountdown,
+  formatIntegerRatio,
+  formatMultiplierBps,
+  maxPayoutForStake,
+  parseAutoCashoutBps,
+  parseBaseUnits,
+  remainingPayoutCapacity,
+  roundPayoutCapacity,
+} from "../src/lib/format/amount";
+
+describe("exact amount formatting", () => {
+  test("parses and formats nine-decimal base units", () => {
+    expect(parseBaseUnits("1.234567891")).toBe(1_234_567_891n);
+    expect(formatBaseUnits(1_234_567_891n, 9, 9)).toBe("1.234567891");
+  });
+
+  test("rejects excess precision and malformed values", () => {
+    expect(() => parseBaseUnits("1.0000000001")).toThrow("decimal places");
+    expect(() => parseBaseUnits("1e-3")).toThrow("valid");
+    expect(() => parseBaseUnits("-1")).toThrow("valid");
+  });
+
+  test("validates protocol auto-cashout bounds", () => {
+    expect(parseAutoCashoutBps("2")).toBe(20_000);
+    expect(parseAutoCashoutBps("2.3456")).toBe(23_456);
+    expect(() => parseAutoCashoutBps("0.99")).toThrow("between");
+    expect(() => parseAutoCashoutBps("100")).toThrow("between");
+  });
+
+  test("calculates reserves and capacity with integers", () => {
+    expect(maxPayoutForStake(2_000_000_000n, 20_000)).toBe(4_000_000_000n);
+    expect(roundPayoutCapacity(123_456_789n)).toBe(1_234_567n);
+    expect(formatMultiplierBps(20_000n)).toBe("2x");
+    expect(formatCountdown(3_661_000)).toBe("01:01:01");
+  });
+
+  test("formats ratios without converting large integers through Number", () => {
+    expect(
+      formatIntegerRatio(42_000_000_000n * 1_000_000_000n, 41_000_000_000n * 1_000_000_000n),
+    ).toBe("1.024390");
+    expect(formatIntegerRatio(9_007_199_254_740_993n, 9_007_199_254_740_992n, 18)).toBe(
+      "1.000000000000000111",
+    );
+    expect(formatIntegerRatio(1n, 0n)).toBeNull();
+  });
+
+  test("derives remaining round capacity without double-subtracting", () => {
+    expect(remainingPayoutCapacity(1_000n, 250n)).toBe(750n);
+    expect(remainingPayoutCapacity(1_000n, 1_000n)).toBe(0n);
+    expect(remainingPayoutCapacity(1_000n, 1_001n)).toBe(0n);
+    expect(remainingPayoutCapacity(1_000n, null)).toBeNull();
+    expect(bankrollHeadroom(10_000n, 4_000n, 2_000n)).toBe(4_000n);
+    expect(bankrollHeadroom(5_000n, 4_000n, 2_000n)).toBe(0n);
+  });
+});

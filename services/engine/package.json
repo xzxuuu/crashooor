@@ -1,0 +1,24 @@
+{
+  "name": "@crashooor/engine",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./scheduler": "./src/scheduler.ts",
+    "./state": "./src/state.ts",
+    "./broadcaster": "./src/broadcaster.ts",
+    "./bus": "./src/bus.ts",
+    "./runtime": "./src/runtime.ts",
+    "./seed-reader": "./src/seed-reader.ts",
+    "./observer": "./src/observer.ts",
+    "./relay-client": "./src/relay-client.ts",
+    "./chain-source": "./src/chain-source.ts",
+    "./observer-runtime": "./src/observer-runtime.ts",
+    "./reconciler": "./src/reconciler.ts"
+  },
+  "dependencies": {
+    "@crashooor/protocol": "workspace:*",
+    "@crashooor/chain": "workspace:*",
+    "@solana/kit": "8.3.0"
+  }
+}

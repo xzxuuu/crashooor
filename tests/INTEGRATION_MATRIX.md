@@ -1,0 +1,137 @@
+# Program integration matrix
+
+The executable host tests cover the corrected capped-Pareto outcome, exact discrete gross-payout expectation, instant and cap thresholds, fixed HMAC vectors, Merkle domain separation, derived path directions, payout reservation, backing invariants, cooldown, checked arithmetic, and minimum finalization age. Instruction-level cases run against the shipped SBF artifact in two tiers.
+
+## Harness
+
+Two tiers, because the SPL Token program is the only missing piece.
+
+In process, `tests/program-in-process.test.ts` uses `litesvm` 1.4 with the workspace `@solana/kit` 8.3 types. It loads `target/deploy/crash_bankroll.so` at its declared id `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, funds a generated authority and payer, places the house, vault, and mint PDAs, and warps the Clock with `setClock` to cross the betting, minimum-finalization, and expiry boundaries. The vault is a native lamport account owned by the system program, which is what `validate_vault` requires. LiteSVM's default genesis already ships the SPL Token and associated-token programs as executable upgradeable accounts, so the deposit, escrow, and redemption paths run in-process too, with no artifact to fetch and no validator. Failures are read from the Anchor log line, so assertions name the exact error. A transaction that fails without a custom code would otherwise read as a success, so the harness also returns the raw failure text and the happy-path assertions check it is null.
+
+The earlier `DeclaredProgramIdMismatch` was a mistyped program id in the probe, not a LiteSVM incompatibility. Passing the id that the artifact actually declares loads it without error.
+
+`scripts/relayer-e2e.ts` is the third tier: it drives the relayer's own resolver against the local validator and now covers `deposit`, `request_withdraw`, and `cancel_withdraw`, asserting the escrow debit, the decoded request account, that `unlock_at - requested_at` is exactly 86400, the escrow return, and that the cancellation closes the request account and returns its rent. The validator tier also proves a withdraw inside the cooldown is rejected with `CooldownNotElapsed`.
+
+Bet placement and settlement run in process as well, since the vault is native lamports and the round needs no token account from the player. They are also kept on the local validator tier: `scripts/local-smoke.ts` plus `bun run smoke:local`, which boots `solana-test-validator`, deploys the same artifact, and runs seven rounds covering settlement, expiry refunds, zero-bet completion, Merkle rejection, and dust sweeping. Keeping them there exercises a real cluster's account and rent behaviour rather than the VM's model of it.
+
+The 24 hour withdrawal cooldown is covered in process. `setClock` makes the boundary reachable without waiting a day: the test deposits, escrows, reads the request account, asserts a withdraw one second early fails with `CooldownNotElapsed`, then warps exactly onto `unlock_at` and asserts the redemption. The withdrawal burns the escrowed hSOL, debits the native vault, returns lamports to the owner, reclaims the request account, and leaves the vault covering the remaining supply.
+
+## Outcome cases
+
+| Case | Input | Required assertion |
+| --- | --- | --- |
+| Instant threshold | `u = floor(2^53 * 150 / 10000) - 1` and threshold | Below is `instant_crash=true`, 10000 bps, time 0; threshold is normal with 1000000 bps |
+| Fixed instant vector | seed `[0; 32]`, round 10 | `u=69626504525288`, instant, 10000 bps, time 0 |
+| Fixed normal vector | seed `[0; 32]`, round 0 | `u=3449671850749236`, 26766 bps, time 16409 ms |
+| Corrected law | `Q=2^53`, `T=floor(Q*150/10000)`, `N=Q-T`, non-instant `d=u-T+1` | `crash_bps=min(1000000,floor(10000*N/d))` |
+| Cap boundary | `d=1` through `floor(10000*N/1000000)` | Crash point is capped at 1000000 bps; the next denominator is 999999 bps |
+| Last HMAC value | `u=2^53-1` | Crash point is 10000 bps |
+| Representative EV targets | Targets 10000, 10001, 15000, 20000, 100000, and 999999 bps | Exact discrete oracle gives gross EV approximately 9850 bps and edge approximately 150 bps |
+| One-times sample | Uniform high-sample `u` | Instant rounds lose; non-instant rounds pay 10000 bps; total expectation is within 2 bps of 9850 |
+| Higher targets | Targets 1.00x through 99.9999x | Gross expectation remains approximately 9850 bps under the corrected `N` numerator |
+| Curve time | Any finalized `crash_bps` | `round(1000*ln(crash_bps/10000)/0.06)` matches stored milliseconds |
+
+## Seed-chain cases
+
+| Case | Flow | Required assertions |
+| --- | --- | --- |
+| Batch initialization | Authority initializes root/start/count/depth | Start equals House `next_round_id`, count is positive and at most `2^depth`, depth is at most 24 |
+| Domain separation | Build a depth-2 tree | Leaves are `SHA256(0x00 || seed_commitment)`, parents are `SHA256(0x01 || left || right)` |
+| Derived path | Commit leaves 0, 1, 2, and 3 | Program derives bits `00`, `01`, `10`, `11`; instruction accepts no path bits |
+| Exact depth | Supply a proof matching a different depth | `MerkleProofMismatch` or `InvalidMerkleProofLength` |
+| Leaf domain mutation | Alter the seed commitment | `MerkleProofMismatch` |
+| Parent domain mutation | Alter either sibling or swap direction | `MerkleProofMismatch` |
+| Cursor | Replay, skip, or consume beyond batch leaf count | `SeedBatchCursorMismatch`; Merkle cursor cannot advance twice |
+| Commit authority | Commit with a non-authority signer | `Unauthorized`; arbitrary callers cannot consume leaves |
+| Finalize revalidation | Finalize after account proof mutation | Stored tree size, derived path, depth, leaf, domains, root, and SHA-256 commitment must all pass |
+
+## Round lifecycle cases
+
+| Case | Flow | Required assertions |
+| --- | --- | --- |
+| Deposit issuance | Initialize, deposit `N` | Vault and hSOL supply rise by exactly `N`, decimals are 9 |
+| Repeated deposit | Deposit twice to one ATA | Recipient balance and supply equal cumulative deposits |
+| Duplicate request | Request twice | Second request fails because the owner request PDA exists |
+| Duplicate bet | Place twice for one player/round | Second placement fails because the bet PDA exists |
+| Request and cancel | Request then cancel | Escrow returns exact hSOL, supply is unchanged, request closes |
+| Cooldown | Withdraw before and exactly at unlock | Before fails; exact timestamp succeeds |
+| One active round | Attempt a second commit while round N is unresolved | `ActiveRoundExists`; no concurrent 1%-cap round |
+| Sequential round IDs | Commit N+1 after N completes or fully expires | N+1 must equal House `next_round_id` |
+| Betting window | Place at start, before end, and at end | First two succeed; end returns `BettingClosed` |
+| Early finalize | Close betting and finalize before minimum age | `FinalizationTooEarly`, no reveal |
+| Long minimum age | Set minimum age beyond betting duration plus timeout | `finalization_deadline == min_finalize_at` |
+| Max payout reservation | Exceed stake cap, bet cap, aggregate cap, or backing | `BetExceedsPayoutCap`, `PayoutCapExceeded`, or `BankrollInsolvent` |
+| Instant settlement | Settle target 1.00x on instant outcome | `Lost`, no payout, locked stake and reservation release |
+| Normal winner | Crash point is at least target | `Pending -> Won -> Paid`; gross leaves the same vault |
+| Normal loser | Crash point is below target | `Lost`, zero payout, locked stake and reservation release |
+| Aggregate settlement | Settle every bet | Actual payout is at most snapshot 100 bps; final settlement clears the active round |
+| Zero-bet completion | Finalize then call `complete_round` | Completion clears the active round |
+| Expire transition | After deadline call `expire_round` before refunds | `Betting/AwaitingFinalization -> Expired`; zero-bet expiry clears active immediately |
+| Partial refunds | Refund one bet in an expired round | Only one stake returns; active round remains |
+| Full refunds | Refund every pending bet | Final refund clears active exactly once |
+| Repeat expiry/refunds | Repeat terminal instructions | No duplicate CPI, transfer, counter, or active-round mutation |
+| Finalized expiry | Call expiry after finalization | Rejected; finalized settlement remains permissionless |
+| Withdrawal backing | Request/withdraw while supply plus reservations exceed available vault | `BankrollInsolvent` before burn or SOL movement |
+| Withdrawal completion | Mature a solvent request | hSOL supply and vault fall by amount; owner lamports rise by amount |
+
+## Misuse and guard cases
+
+| Case | Required assertion |
+| --- | --- |
+| Omit player, owner, or authority signer | Anchor signer validation fails |
+| PDA substitution | Derived seed constraint fails |
+| Foreign mint/token/escrow authority | Mint, token-authority, or manual validation fails |
+| Duplicate mutable account | Anchor duplicate mutable-account validation fails |
+| Processing guard | A stale `processing=true` HouseBankroll returns `HouseBusy`; successful CPI paths restore false |
+| Arithmetic boundaries | Zero amount, `u64::MAX`, Merkle depth 25, count above tree size, timestamp overflow, and batch cursor overflow return errors without panic |
+
+## In process release artifact cases
+
+Run with `bun test tests/program-in-process.test.ts`.
+
+| Case | Expectation |
+| --- | --- |
+| Load | The shipped bytes load at the declared id with no loader mismatch |
+| House init | Authority, durations, `next_round_id` 0, no active round, batch not initialized |
+| Batch init | Root, depth, leaf count, and cursor recorded; a second init raises `SeedBatchAlreadyInitialized` |
+| Commit proof | A mutated sibling raises `MerkleProofMismatch`; the client refuses a proof that is not 24 entries |
+| One active round | A second commit raises `ActiveRoundExists` |
+| Betting window | `BettingStillOpen` before the boundary, `AwaitingFinalization` at it, and the repeat close is an idempotent no-op |
+| Finalize | `FinalizationTooEarly` before `min_finalize_at`, `SeedCommitmentMismatch` for a mutated seed, then success |
+| Outcome | The release artifact's `crash_bps`, `crash_time_ms`, and instant flag equal `deriveOutcome` in `@crashooor/protocol` |
+| Zero bet | A round with no bets reaches `Completed` at finalize |
+| Expiry | `FinalizationTooEarly` before the deadline, then `Expired` with the active round and cursor handled |
+| Expired terminal | `complete_round` on an expired round raises `ActiveRoundMismatch`; the next commit needs the next leaf |
+| Round id binding | A stale `round_id` fails Anchor `ConstraintSeeds` and leaves the round untouched |
+| Deposit | The player's hSOL is minted against the vault, and the vault backs the supply |
+| Bet reserve | The bet's `max_payout` matches the cashout multiple, and the house's locked, reserved, and staked totals plus the vault balance all move together |
+| Bet guards | `ZeroAmount`, `InvalidAutoCashOut` below 1.0x and at or above the maximum, `BetExceedsPayoutCap`, and `PayoutCapExceeded` once the cap is full |
+| Duplicate bet | `DuplicateBet`, not a generic state error |
+| Settlement | `RoundNotFinalized` before finalize, then the winner is paid in lamports, the escrow and reserve are released, and the round's settled and payout counters advance |
+| Settlement repeat | A second settle is a no-op that does not pay twice |
+| Refund | `FinalizationTooEarly` before the deadline, then the stake returns, the lock and reserve release, and `total_refunded` advances |
+| Refund repeat | A second refund moves nothing out of the vault, even though the player still pays the crank fee |
+| Sweep | `ActiveRoundExists` while a round is live or a stake is locked, then the surplus moves and a second sweep reports `NoHouseSurplus` |
+| Cancel | Cancelling with no live request fails, then the escrow empties, the owner is made whole, and the request rent returns |
+| Coverage guard | A test fails if any instruction in the IDL stops being built by this suite |
+| Withdrawal cooldown | `CooldownNotElapsed` at `unlock_at - 1`, success at `unlock_at`, escrow burned, vault debited, request reclaimed, supply still fully backed |
+
+## Deployment identity
+
+The program has been re-keyed twice. The first re-key produced `5pmwPBDnW4kCxKkzZL51UmQxc9fDrFu4Jt8uEf97rJ6B`, but devnet SOL sent directly to a program address permanently breaks that address: a system account can never be drained below the rent floor, so the upgradeable loader refuses to deploy into it. The canonical id is now `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, controlled by `target/deploy/crash_bankroll-keypair.json`, and it has never received lamports.
+
+Rent belongs in a separate fee wallet, `runtime/ops-fee-keypair.json` (`3ZJc3MjLugwn1wd9EX6mBcp5pmStkndgdr4fR75qnoK5`). A deploy peaks at roughly double the program size because the upload buffer and the program data account both hold rent at the same time: about 7.60 SOL for the current 546 KB artifact, 3.80 for each account. That peak is transient: the upload buffer is closed when the deploy lands, so only the program data account's 3.80 SOL plus fees stays locked. A deploy verified against a local validator moved a 20 SOL fee wallet to 16.19 SOL, and `deploy:program` now reports the live program data size, the upgrade authority, and the remaining wallet balance.
+
+`deploy:program` verifies the deployment over RPC rather than through the CLI, so it needs no wallet config: it requires the program account to exist and be executable, requires its program data account to be visible and to hold at least the artifact's size, and reports the data size and upgrade authority. `check:deploy` separately proves the artifact matches the declared program id.
+
+The id is declared in `Anchor.toml`, `declare_id!` in `programs/crash-bankroll/src/lib.rs`, `PROGRAM_ID` in `packages/protocol/src/constants.ts`, and both IDL copies. `bun run check:deploy` fails the build if any of them drift, if the packaged and target IDLs disagree, if the SBF artifact is older than the newest source, or if the configured deploy keypair does not control the canonical id.
+
+```sh
+DEPLOY_KEYPAIR=target/deploy/crash_bankroll-keypair.json bun run check:deploy
+DEPLOY_URL=devnet \
+  DEPLOY_KEYPAIR=target/deploy/crash_bankroll-keypair.json \
+  DEPLOY_FEE_PAYER=runtime/ops-fee-keypair.json \
+  bun run deploy:program
+```
+
+`deploy:program` re-derives the address from the keypair, refuses to proceed when the program address already holds a non program account, refuses to upload when the fee wallet cannot cover the peak rent, uploads, and verifies the program is visible on the cluster before reporting success.

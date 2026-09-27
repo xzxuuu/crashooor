@@ -1,0 +1,37 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
+  "files": {
+    "includes": [
+      "**/*.{ts,tsx,json}",
+      "!node_modules",
+      "!.next",
+      "!**/.next",
+      "!target",
+      "!programs",
+      "!packages/chain/idl/crash_bankroll.json",
+      "!.anchor",
+      "!test-ledger",
+      "!runtime",
+      "!seed-data"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "trailingCommas": "all",
+      "semicolons": "always"
+    }
+  }
+}

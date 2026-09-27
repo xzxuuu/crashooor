@@ -1,0 +1,118 @@
+import { type ChainStateReader, createChainStateReader } from "./chain-source";
+import {
+  type ChainView,
+  createSeedCandidateSource,
+  EngineChainObserver,
+  type SeedCandidate,
+} from "./observer";
+import { ChainReconciler, type ReconcilerRuntime } from "./reconciler";
+import { createRelayIntake, createRelayJobReader } from "./relay-client";
+import { SeedFileReader } from "./seed-reader";
+
+type EngineEnvironment = Record<string, string | undefined>;
+
+function required(env: EngineEnvironment, key: string): string {
+  const value = env[key];
+  if (value === undefined || value.trim().length === 0) {
+    throw new Error(`${key} is required to observe the chain`);
+  }
+  return value.trim();
+}
+
+function optionalNumber(env: EngineEnvironment, key: string): number | undefined {
+  const value = env[key];
+  if (value === undefined || value.trim().length === 0) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`${key} must be a positive number`);
+  }
+  return parsed;
+}
+
+export type ObserverRuntime = {
+  observer: EngineChainObserver;
+  reconciler: ChainReconciler | null;
+  stop: () => Promise<void>;
+};
+
+/**
+ * Assembles the chain observer from the environment: an RPC reader, a seed
+ * source rooted at the manifest, and an intake that pushes intents into the
+ * relayer's durable queue. The latest chain view is reused for seed
+ * selection so a poll costs one round of account reads.
+ */
+export async function createObserverRuntimeFromEnv(
+  env: EngineEnvironment = Bun.env,
+  runtime: ReconcilerRuntime | null = null,
+): Promise<ObserverRuntime> {
+  const rpcUrl = required(env, "ENGINE_RPC_URL");
+  const relayerUrl = required(env, "RELAYER_URL");
+  const seedDirectory = required(env, "ENGINE_SEED_DIRECTORY");
+  const bettingDurationSeconds = BigInt(required(env, "ENGINE_BETTING_DURATION_SECONDS"));
+  if (bettingDurationSeconds <= 0n) {
+    throw new Error("ENGINE_BETTING_DURATION_SECONDS must be positive");
+  }
+  const reader: ChainStateReader = createChainStateReader(rpcUrl);
+  const manifest = await SeedFileReader.open(seedDirectory);
+  const seedFor = createSeedCandidateSource({
+    readCommitment: (index) => manifest.readCommitment(index),
+    readSeed: (index) => manifest.readSeed(index),
+    readProof: (index) => manifest.readProof(index),
+    readRoot: async () => new Uint8Array(Buffer.from(manifest.manifest.root, "hex")),
+    leafCount: BigInt(manifest.manifest.leaf_count),
+    depth: manifest.manifest.depth,
+    startIndex: BigInt(manifest.manifest.start_index),
+    bettingDurationSeconds,
+  });
+  const relayOptions = {
+    baseUrl: relayerUrl,
+    adminToken: env.RELAYER_ADMIN_TOKEN,
+  };
+  const intake = createRelayIntake(relayOptions);
+  const readJob = createRelayJobReader(relayOptions);
+  let latest: ChainView | null = null;
+  let latestCandidate: SeedCandidate | null = null;
+  const read = async (): Promise<ChainView> => {
+    latest = await reader.read();
+    return latest;
+  };
+  const seed = async (): Promise<SeedCandidate | null> => {
+    const view = await read();
+    latestCandidate = await seedFor(view.house, view.round);
+    return latestCandidate;
+  };
+  const reconciler =
+    runtime === null
+      ? null
+      : new ChainReconciler({
+          runtime,
+          read,
+          finalizationEvidence: async (roundId) => {
+            const job = await readJob(`finalize_round:${roundId}`);
+            if (job === null || job.signature === null) return null;
+            if (job.status !== "finalized" && job.confirmationStatus !== "finalized") {
+              return null;
+            }
+            return {
+              roundId,
+              instruction: "finalize_round",
+              status: "finalized",
+              signature: job.signature,
+            };
+          },
+          seed: (commitment) => {
+            const candidate = latestCandidate;
+            if (candidate === null) return null;
+            return Buffer.from(candidate.commitment).equals(Buffer.from(commitment))
+              ? candidate.preimage
+              : null;
+          },
+        });
+  const observer = new EngineChainObserver({
+    read,
+    enqueue: intake,
+    pollIntervalMs: optionalNumber(env, "ENGINE_OBSERVER_POLL_MS"),
+    seed,
+  });
+  return { observer, reconciler, stop: () => observer.stop() };
+}
