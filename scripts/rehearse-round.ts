@@ -1,9 +1,14 @@
 /**
- * IN PROGRESS: drives one full round on a real cluster and is the planned devnet
- * rehearsal. It lands initialize_house, initialize_seed_batch,
- * commit_game_round and deposit on a local validator; place_bet still fails
- * simulation there, so this is deliberately not wired into any gate. Run it by
- * hand against a validator you started yourself before trusting it on devnet.
+ * Drives one full round against a real cluster.
+ *
+ * Proven on devnet against 8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd:
+ * initialize_house, initialize_seed_batch, deposit, place_bet, close_betting,
+ * finalize_round and settle_cashout, with both settle outcomes observed (round 2
+ * lost, rounds 3 and 4 paid out with the winner balance asserted to increase).
+ *
+ * It costs real SOL: every round deposits DEPOSIT_LAMPORTS into the vault as
+ * hSOL collateral that only returns through the 24 hour withdrawal cooldown, so
+ * it is run by hand rather than wired into a gate.
  */
 import { readFileSync } from "node:fs";
 import {
@@ -92,13 +97,18 @@ const DEFAULT_RPC = "https://api.devnet.solana.com";
 const BETTING_SECONDS = 90n;
 const MIN_ROUND_SECONDS = 3n;
 const FINALIZATION_TIMEOUT_SECONDS = 120n;
-const MIN_AUTHORITY_LAMPORTS = 500_000_000n;
-const PLAYER_FLOOR_LAMPORTS = 50_000_000n;
+// Enough to cover DEPOSIT_LAMPORTS plus fees and the ATA rent the deposit path
+// touches. A large fixed floor only stops the rehearsal early: each round locks
+// its deposit into the vault as hSOL collateral, so a floor set well above the
+// deposit exhausts the wallet and prevents the remaining rounds from running.
 // Sized to what the rehearsal wallet can actually cover: a deposit transfers
 // the full amount into the vault, so it must fit in the authority balance or
 // preflight rejects it for insufficient funds. 0.2 SOL exercises the identical
 // deposit, bet, close, finalize and settle path as a 5 SOL deposit would.
 const DEPOSIT_LAMPORTS = 200_000_000n;
+
+const MIN_AUTHORITY_LAMPORTS = DEPOSIT_LAMPORTS + 20_000_000n;
+const PLAYER_FLOOR_LAMPORTS = 20_000_000n;
 // The house can only take a bet it can cover. bankroll_is_consistent requires
 // vault >= hsol_supply + reserved, and a deposit mints hSOL 1:1 against the SOL
 // it adds, so the only slack is the vault's rent buffer (650,240 lamports
@@ -301,7 +311,6 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   // this round and take whichever wins. If neither clears the threshold the loss
   // branch is still rehearsed in full, and the report says so.
   const live = house.batchInitialized;
-  const liveSlot = live ? Number(house.batchNextIndex % 2n) : -1;
   const batchLeaves = [new Uint8Array(32).fill(0x5a), new Uint8Array(32).fill(0xa5)];
   let candidate = findWinningSeed(roundId, AUTO_CASHOUT_BPS);
   for (const option of batchLeaves) {

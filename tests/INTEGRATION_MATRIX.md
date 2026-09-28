@@ -174,3 +174,41 @@ regression test asserting `--use-rpc` is absent.
 Also measured, since it cost time: failed deploys leave the **fee payer** as the
 buffer authority, not the program, so a failed attempt is reclaimable immediately
 with the ops keypair and costs about 0.00001 SOL rather than the rent.
+
+
+## Devnet rehearsal (2026-09-28)
+
+Run against the deployed program on devnet, exercising the whole round against
+real chain state rather than a local validator.
+
+| Round | Crash (bps) | Settle | Notes |
+|---|---|---|---|
+| 2 | 17,510 | Lost, payout 0 | first complete round |
+| 3 | 27,832 | **Paid, 600,000** | winner balance increase asserted |
+| 4 | 101,840 | **Paid, 600,000** | fresh seed batch, chosen winning seed |
+
+Instructions confirmed on chain: `initialize_house`, `initialize_seed_batch`,
+`deposit`, `place_bet`, `close_betting`, `finalize_round`, `settle_cashout`.
+
+Constraints the rehearsal ran into, all of them real properties of the design
+rather than harness bugs:
+
+- **A deposit creates no bankroll margin.** `bankroll_is_consistent` requires
+  `vault >= hsol_supply + reserved`, and a deposit mints hSOL 1:1 against the SOL
+  it adds, so the only slack is the vault rent buffer (650,240 lamports at 10 SOL
+  of supply). A 0.001 SOL bet at 2x reserves 0.002 SOL and is correctly rejected
+  with `BankrollInsolvent`; 0.0003 SOL reserves 0.0006 and fits.
+- **The seed cannot be chosen after the fact.** `initialize_seed_batch` commits a
+  merkle root on chain and `commit_game_round` verifies the chain against it, so
+  a seed that is not a leaf of the committed root is rejected at preflight. A
+  rehearsal that wants a specific outcome must build the root around the seed.
+- **A live seed batch holds exactly the two leaves it was built from.** Whether a
+  win is reachable depends on which leaf the cursor lands on, so the rehearsal
+  reports `winning_seed` or `losing_seed` rather than implying a guaranteed win.
+- **Each round costs its deposit.** Deposited SOL becomes hSOL collateral and
+  only returns through the 24 hour withdrawal cooldown, so the rehearsal is run
+  by hand and never wired into a gate.
+
+Still unexercised against a live cluster: `request_withdraw` through the 24 hour
+cooldown to `withdraw`, `cancel_withdraw`, and `refund_expired_round` with real
+bets in flight.
