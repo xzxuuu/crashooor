@@ -16,7 +16,6 @@ import {
   buildRefundExpiredRound,
   buildRequestWithdraw,
   buildSettleCashout,
-  buildSetWithdrawalCooldown,
   buildSweepHouse,
   buildWithdraw,
   decodeAccount,
@@ -211,7 +210,6 @@ describe("canonical chain package", () => {
       u64(1_000n),
       i64(1_700_000_000n),
       i64(1_700_086_400n),
-      i64(86_400n),
       new Uint8Array([0]),
     );
     const decoded = decodeAccount("WithdrawalRequest", data);
@@ -222,7 +220,6 @@ describe("canonical chain package", () => {
       amount: 1_000n,
       requestedAt: 1_700_000_000n,
       unlockAt: 1_700_086_400n,
-      cooldownSeconds: 86_400n,
       state: "Requested",
     });
   });
@@ -394,14 +391,6 @@ describe("canonical chain package", () => {
           vault: address,
           escrow: address,
           escrow_hsol: address,
-        }),
-      ],
-      [
-        "set_withdrawal_cooldown",
-        buildSetWithdrawalCooldown({
-          house: address,
-          authority: signers,
-          cooldownSeconds: 120n,
         }),
       ],
     ];

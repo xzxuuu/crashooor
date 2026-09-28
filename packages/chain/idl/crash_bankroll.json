@@ -1427,6 +1427,11 @@
     },
     {
       "name": "request_withdraw",
+      "docs": [
+        "Requests a withdrawal. cooldown_seconds defaults to 24 hours in clients;",
+        "passing a shorter value is only meaningful for testing and the program",
+        "floors it at MIN_WITHDRAWAL_COOLDOWN_SECONDS."
+      ],
       "discriminator": [
         137,
         95,
@@ -1697,65 +1702,10 @@
         {
           "name": "amount",
           "type": "u64"
-        }
-      ]
-    },
-    {
-      "name": "set_withdrawal_cooldown",
-      "docs": [
-        "Testing lever: shorten or restore the withdrawal cooldown for this house.",
-        "Clamped to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS."
-      ],
-      "discriminator": [
-        44,
-        37,
-        148,
-        162,
-        198,
-        68,
-        40,
-        246
-      ],
-      "accounts": [
-        {
-          "name": "house",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  104,
-                  111,
-                  117,
-                  115,
-                  101,
-                  95,
-                  98,
-                  97,
-                  110,
-                  107,
-                  114,
-                  111,
-                  108,
-                  108
-                ]
-              }
-            ]
-          }
         },
         {
-          "name": "authority",
-          "signer": true,
-          "relations": [
-            "house"
-          ]
-        }
-      ],
-      "args": [
-        {
           "name": "cooldown_seconds",
-          "type": "i64"
+          "type": "u64"
         }
       ]
     },
@@ -3280,16 +3230,6 @@
           {
             "name": "house_pnl",
             "type": "i128"
-          },
-          {
-            "name": "cooldown_override_seconds",
-            "docs": [
-              "Seconds to use instead of the 24 hour default when 0, otherwise clamped",
-              "to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS. Exists so a test cluster can",
-              "exercise the withdrawal path without a day long wait. On a real",
-              "deployment this stays 0 and the full cooldown always applies."
-            ],
-            "type": "i64"
           }
         ]
       }
@@ -3517,10 +3457,6 @@
           },
           {
             "name": "unlock_at",
-            "type": "i64"
-          },
-          {
-            "name": "cooldown_seconds",
             "type": "i64"
           },
           {

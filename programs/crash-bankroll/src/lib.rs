@@ -100,17 +100,15 @@ pub mod crash_bankroll {
         instructions::handle_refund_expired_round(ctx, round_id)
     }
 
-    pub fn request_withdraw(ctx: Context<RequestWithdraw>, amount: u64) -> Result<()> {
-        instructions::handle_request_withdraw(ctx, amount)
-    }
-
-    /// Testing lever: shorten or restore the withdrawal cooldown for this house.
-    /// Clamped to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS.
-    pub fn set_withdrawal_cooldown(
-        ctx: Context<SetWithdrawalCooldown>,
-        cooldown_seconds: i64,
+    /// Requests a withdrawal. cooldown_seconds defaults to 24 hours in clients;
+    /// passing a shorter value is only meaningful for testing and the program
+    /// floors it at MIN_WITHDRAWAL_COOLDOWN_SECONDS.
+    pub fn request_withdraw(
+        ctx: Context<RequestWithdraw>,
+        amount: u64,
+        cooldown_seconds: u64,
     ) -> Result<()> {
-        instructions::handle_set_withdrawal_cooldown(ctx, cooldown_seconds)
+        instructions::handle_request_withdraw(ctx, amount, cooldown_seconds)
     }
 
     pub fn cancel_withdraw(ctx: Context<CancelWithdraw>) -> Result<()> {

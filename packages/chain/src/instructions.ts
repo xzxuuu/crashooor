@@ -229,6 +229,8 @@ export function buildIdlInstruction(
 const TOKEN_PROGRAM = TOKEN_PROGRAM_ADDRESS;
 const ASSOCIATED_TOKEN_PROGRAM = ASSOCIATED_TOKEN_PROGRAM_ADDRESS;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
+/** Mirrors WITHDRAWAL_COOLDOWN_SECONDS in the program. */
+const WITHDRAWAL_COOLDOWN_SECONDS = 86_400n;
 
 export type CommitGameRoundInput = {
   payer: AccountInput;
@@ -508,6 +510,12 @@ export type RequestWithdrawInput = {
   token_program?: AccountInput;
   associated_token_program?: AccountInput;
   amount: bigint | number;
+  /**
+   * Cooldown in seconds before this request can be withdrawn. Defaults to the
+   * protocol's 24 hours. A shorter value is only for testing; the program floors
+   * it at MIN_WITHDRAWAL_COOLDOWN_SECONDS, so it can never be an instant drain.
+   */
+  cooldownSeconds?: bigint | number;
 };
 export function buildRequestWithdraw(input: RequestWithdrawInput): Instruction {
   return buildIdlInstruction(
@@ -525,7 +533,10 @@ export function buildRequestWithdraw(input: RequestWithdrawInput): Instruction {
       token_program: input.token_program ?? TOKEN_PROGRAM,
       associated_token_program: input.associated_token_program ?? ASSOCIATED_TOKEN_PROGRAM,
     },
-    { amount: input.amount },
+    {
+      amount: input.amount,
+      cooldown_seconds: input.cooldownSeconds ?? WITHDRAWAL_COOLDOWN_SECONDS,
+    },
   );
 }
 

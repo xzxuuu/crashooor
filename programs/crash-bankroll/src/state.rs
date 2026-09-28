@@ -93,11 +93,6 @@ pub struct HouseBankroll {
     pub total_payout: u64,
     pub total_refunded: u64,
     pub house_pnl: i128,
-    /// Seconds to use instead of the 24 hour default when 0, otherwise clamped
-    /// to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS. Exists so a test cluster can
-    /// exercise the withdrawal path without a day long wait. On a real
-    /// deployment this stays 0 and the full cooldown always applies.
-    pub cooldown_override_seconds: i64,
 }
 
 #[account]
@@ -159,7 +154,6 @@ pub struct WithdrawalRequest {
     pub amount: u64,
     pub requested_at: i64,
     pub unlock_at: i64,
-    pub cooldown_seconds: i64,
     pub state: WithdrawalState,
 }
 

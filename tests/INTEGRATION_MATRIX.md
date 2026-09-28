@@ -209,6 +209,24 @@ rather than harness bugs:
   only returns through the 24 hour withdrawal cooldown, so the rehearsal is run
   by hand and never wired into a gate.
 
-Still unexercised against a live cluster: `request_withdraw` through the 24 hour
-cooldown to `withdraw`, `cancel_withdraw`, and `refund_expired_round` with real
-bets in flight.
+### Withdrawal cooldown testing
+
+`request_withdraw` now takes an explicit `cooldown_seconds` argument, defaulting
+to 24 hours in clients. This is what makes the withdrawal path rehearsable
+without a day long wait, and it is deliberately a **per request argument rather
+than a field on `HouseBankroll`**: growing a live account struct changes its
+layout, and a deployed 232 byte instance read by a 240 byte struct fails to
+deserialize. Keeping the account layout byte identical to the deployed program
+means the new build can upgrade in place.
+
+The program floors the value at `MIN_WITHDRAWAL_COOLDOWN_SECONDS` (60) with
+`InvalidWithdrawalCooldown`, so it can shorten a test wait but can never become an
+instant drain. The cooldown a request was created under stays auditable as
+`unlock_at - requested_at`, both of which are already stored.
+
+This grants the caller no new authority: the house authority can already drain
+surplus from the vault with `sweep_house`, so it never needed protection from a
+shortened cooldown.
+
+Still unexercised against a live cluster: `cancel_withdraw`, and
+`refund_expired_round` with real bets in flight.

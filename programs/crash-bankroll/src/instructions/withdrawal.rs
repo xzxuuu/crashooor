@@ -77,7 +77,11 @@ pub struct RequestWithdraw<'info> {
     pub associated_token_program: Program<'info, AssociatedToken>,
 }
 
-pub fn handle_request_withdraw(ctx: Context<RequestWithdraw>, amount: u64) -> Result<()> {
+pub fn handle_request_withdraw(
+    ctx: Context<RequestWithdraw>,
+    amount: u64,
+    cooldown_seconds: u64,
+) -> Result<()> {
     require!(amount > 0, CrashBankrollError::ZeroAmount);
     validate_vault(&ctx.accounts.vault.to_account_info())?;
     validate_native_escrow(&ctx.accounts.escrow.to_account_info())?;
@@ -158,12 +162,16 @@ pub fn handle_request_withdraw(ctx: Context<RequestWithdraw>, amount: u64) -> Re
     transfer_result?;
 
     let now = Clock::get()?.unix_timestamp;
-    // The cooldown is a per request field so a deployment can shorten it for
-    // testing without the override becoming a house wide lever. It is floored at
-    // MIN_WITHDRAWAL_COOLDOWN_SECONDS so a shortened cooldown can never be an
-    // instant drain, and the default is the full 24 hours.
-    let cooldown_seconds = resolve_cooldown_seconds(ctx.accounts.house.cooldown_override_seconds)?;
-    let unlock_at = timestamp_after(now, cooldown_seconds as u64)?;
+    // The cooldown is supplied per request rather than stored on the house, so
+    // nothing about the house account layout has to change to make this
+    // testable. It is floored at MIN_WITHDRAWAL_COOLDOWN_SECONDS, which makes an
+    // instant drain impossible, and the requested cooldown is recoverable from
+    // the stored unlock_at minus requested_at.
+    require!(
+        cooldown_seconds >= MIN_WITHDRAWAL_COOLDOWN_SECONDS as u64,
+        CrashBankrollError::InvalidWithdrawalCooldown
+    );
+    let unlock_at = timestamp_after(now, cooldown_seconds)?;
     require_eq!(
         ctx.accounts.request.version,
         0,
@@ -176,7 +184,6 @@ pub fn handle_request_withdraw(ctx: Context<RequestWithdraw>, amount: u64) -> Re
         amount,
         requested_at: now,
         unlock_at,
-        cooldown_seconds,
         state: WithdrawalState::Requested,
     };
     require!(
@@ -190,20 +197,6 @@ pub fn handle_request_withdraw(ctx: Context<RequestWithdraw>, amount: u64) -> Re
         unlock_at,
     });
     Ok(())
-}
-
-/// Resolves the cooldown a new request should use. 0 means the 24 hour default;
-/// anything else is a testing override and is floored so it can never be an
-/// instant drain.
-pub fn resolve_cooldown_seconds(house_override_seconds: i64) -> Result<i64> {
-    if house_override_seconds == 0 {
-        return Ok(WITHDRAWAL_COOLDOWN_SECONDS);
-    }
-    require!(
-        house_override_seconds >= MIN_WITHDRAWAL_COOLDOWN_SECONDS,
-        CrashBankrollError::InvalidWithdrawalCooldown
-    );
-    Ok(house_override_seconds)
 }
 
 #[derive(Accounts)]
