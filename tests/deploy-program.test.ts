@@ -191,6 +191,32 @@ describe("program deployment", () => {
     expect(balance).toContain(fee.address);
   });
 
+  test("passes a priority fee through to the upload when configured", async () => {
+    const { path, address } = await keypairFile();
+    const calls: string[][] = [];
+    await deployProgram({
+      url: "devnet",
+      keypairPath: path,
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: address,
+      computeUnitPriceMicroLamports: 5_000,
+      run: async (command, args) => {
+        calls.push([command, ...args]);
+        if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+        if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+        return { code: 0, stdout: "sig: 9k\n", stderr: "" };
+      },
+      verify: async (_url, _programId, expectedDataLength) => ({
+        authority: address,
+        dataLength: expectedDataLength,
+        bufferClosed: true,
+      }),
+    });
+    const upload = calls.find((call) => call.includes("deploy"));
+    expect(upload).toContain("--with-compute-unit-price");
+    expect(upload).toContain("5000");
+  });
+
   test("surfaces an upload failure", async () => {
     const { path, address } = await keypairFile();
     await expect(

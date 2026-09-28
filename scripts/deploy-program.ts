@@ -34,6 +34,7 @@ export type DeployOptions = {
   programPath: string;
   programId: string;
   feePayerPath?: string;
+  computeUnitPriceMicroLamports?: number;
   run?: Run;
   verify?: (
     url: string,
@@ -157,12 +158,17 @@ export async function deployProgram(options: DeployOptions): Promise<{
   // Large programs must go through the RPC path. The default TPU path fragments
   // a 546 KB write and can fail with "Data writes to account failed: Max retries
   // exceeded" under load.
+  const priority =
+    options.computeUnitPriceMicroLamports === undefined
+      ? []
+      : ["--with-compute-unit-price", String(options.computeUnitPriceMicroLamports)];
   const upload = await run("solana", [
     "program",
     "deploy",
     "--url",
     options.url,
     "--use-rpc",
+    ...priority,
     "--keypair",
     options.keypairPath,
     ...(options.feePayerPath ? ["--fee-payer", options.feePayerPath] : []),
@@ -243,7 +249,22 @@ if (import.meta.main) {
   console.log(
     `deploy:program ${programId} on ${url} peaks at ${(rent.peakLamports / 1e9).toFixed(3)} SOL of rent (${(rent.bufferLamports / 1e9).toFixed(3)} buffer + ${(rent.programDataLamports / 1e9).toFixed(3)} program data)`,
   );
-  const result = await deployProgram({ url, keypairPath, programPath, programId, feePayerPath });
+  const computeUnitPriceMicroLamports = Bun.env.DEPLOY_COMPUTE_UNIT_PRICE
+    ? Number(Bun.env.DEPLOY_COMPUTE_UNIT_PRICE)
+    : undefined;
+  if (computeUnitPriceMicroLamports !== undefined) {
+    console.log(
+      `deploy:program priority ${computeUnitPriceMicroLamports} micro lamports per compute unit`,
+    );
+  }
+  const result = await deployProgram({
+    url,
+    keypairPath,
+    programPath,
+    programId,
+    feePayerPath,
+    computeUnitPriceMicroLamports,
+  });
   console.log(`deploy:program uploaded ${result.programId} signature ${result.signature}`);
   console.log(
     `deploy:program verified ${result.dataLength} bytes of live program data, upgrade authority ${result.authority}`,
