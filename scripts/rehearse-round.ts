@@ -46,8 +46,18 @@ const MIN_ROUND_SECONDS = 3n;
 const FINALIZATION_TIMEOUT_SECONDS = 120n;
 const MIN_AUTHORITY_LAMPORTS = 500_000_000n;
 const PLAYER_FLOOR_LAMPORTS = 50_000_000n;
-const DEPOSIT_LAMPORTS = 5_000_000_000n;
-const STAKE_LAMPORTS = 1_000_000n;
+// Sized to what the rehearsal wallet can actually cover: a deposit transfers
+// the full amount into the vault, so it must fit in the authority balance or
+// preflight rejects it for insufficient funds. 0.2 SOL exercises the identical
+// deposit, bet, close, finalize and settle path as a 5 SOL deposit would.
+const DEPOSIT_LAMPORTS = 200_000_000n;
+// The house can only take a bet it can cover. bankroll_is_consistent requires
+// vault >= hsol_supply + reserved, and a deposit mints hSOL 1:1 against the SOL
+// it adds, so the only slack is the vault's rent buffer (650,240 lamports
+// observed on devnet). At 2x auto cashout that 0.0003 SOL stake reserves
+// 0.0006 SOL, which fits. A 0.001 SOL stake reserves 0.002 SOL and the program
+// correctly rejects it with BankrollInsolvent.
+const STAKE_LAMPORTS = 300_000n;
 const AUTO_CASHOUT_BPS = 20_000;
 
 export type RehearsalResult = {
@@ -240,7 +250,7 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
           house: housePda,
           authority: payer,
           root,
-          startIndex: 0n,
+          startIndex: house.nextRoundId,
           leafCount: 2n,
           depth: 1,
         }),

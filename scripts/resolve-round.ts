@@ -169,7 +169,6 @@ export async function resolveRound(options: {
             beneficiary: authority.address,
             vault: vaultPda,
             hsol_mint: mintPda,
-            system_program: undefined as never,
           }),
         ],
         "sweep_house",
