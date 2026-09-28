@@ -1,5 +1,6 @@
 "use client";
 
+import { withdrawalCooldownSeconds } from "@crashooor/protocol";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useEffect, useMemo, useState } from "react";
 import { TransactionStatus } from "@/components/game/TransactionStatus";
@@ -80,6 +81,21 @@ export function BankrollDashboard() {
     withdrawal.data?.unlockAt === undefined ? null : Number(withdrawal.data.unlockAt) * 1_000;
   const cooldownRemaining = unlockAt === null ? null : Math.max(0, unlockAt - now);
   const canWithdraw = withdrawal.data?.state === "Requested" && cooldownRemaining === 0;
+  // Recover the cooldown that was actually applied from the request's own
+  // timestamps, rather than assuming the 24 hour default.
+  const appliedCooldown = useMemo(() => {
+    if (withdrawal.data?.requestedAt === undefined || withdrawal.data?.unlockAt === undefined) {
+      return null;
+    }
+    try {
+      return withdrawalCooldownSeconds(
+        withdrawal.data.requestedAt,
+        withdrawal.data.unlockAt,
+      ).toString();
+    } catch {
+      return null;
+    }
+  }, [withdrawal.data?.requestedAt, withdrawal.data?.unlockAt]);
   const canCancel = withdrawal.data?.state === "Requested";
 
   const depositParsed = useMemo(() => {
@@ -281,7 +297,8 @@ export function BankrollDashboard() {
             Withdraw hSOL
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-            Requests lock hSOL in escrow for the program-defined 24 hour cooldown.
+            Requests lock hSOL in escrow for a 24 hour cooldown. The unlock time below is read from
+            the request on chain, so it always reflects the cooldown that was actually applied.
           </p>
           <form className="mt-4 space-y-3" onSubmit={submitWithdrawal}>
             <label className="block text-xs font-semibold text-ink-soft" htmlFor="withdraw-amount">
@@ -344,6 +361,12 @@ export function BankrollDashboard() {
               <p className="text-xs text-ink-muted">Remaining</p>
               <p className="mt-1 font-mono text-amber">
                 {cooldownRemaining === null ? "—" : formatCountdown(cooldownRemaining)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-hairline bg-white/3 p-3">
+              <p className="text-xs text-ink-muted">Cooldown applied</p>
+              <p className="mt-1 font-mono text-ink">
+                {appliedCooldown === null ? "—" : `${appliedCooldown} h`}
               </p>
             </div>
           </div>

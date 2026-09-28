@@ -18,7 +18,9 @@ import {
   verifyMerkleProof,
 } from "@crashooor/protocol";
 import {
+  MIN_WITHDRAWAL_COOLDOWN_SECONDS,
   WITHDRAWAL_COOLDOWN_SECONDS,
+  withdrawalCooldownSeconds,
   withdrawalIsUnlocked,
   withdrawalUnlockAt,
 } from "../packages/protocol/src/withdrawal";
@@ -231,13 +233,40 @@ describe("adversarial protocol security", () => {
     );
   });
 
-  test("uses the exact 24 hour withdrawal boundary", () => {
+  test("uses the exact 24 hour withdrawal boundary by default", () => {
     expect(WITHDRAWAL_COOLDOWN_SECONDS).toBe(86_400);
     const requestedAt = 1_000n;
     const unlockAt = withdrawalUnlockAt(requestedAt);
     expect(unlockAt - requestedAt).toBe(BigInt(WITHDRAWAL_COOLDOWN_SECONDS));
     expect(withdrawalIsUnlocked(requestedAt, unlockAt - 1n)).toBe(false);
     expect(withdrawalIsUnlocked(requestedAt, unlockAt)).toBe(true);
+  });
+
+  test("honours a shortened cooldown but refuses one under the program floor", () => {
+    // The cooldown is per request, so the client mirror has to take it rather
+    // than assuming the 24 hour default.
+    const requestedAt = 1_000n;
+    const short = withdrawalUnlockAt(requestedAt, 120n);
+    expect(short - requestedAt).toBe(120n);
+    expect(withdrawalIsUnlocked(requestedAt, short - 1n, 120n)).toBe(false);
+    expect(withdrawalIsUnlocked(requestedAt, short, 120n)).toBe(true);
+
+    // Below the floor the program rejects the request outright, so the mirror
+    // must refuse too rather than happily predicting an unlock the chain will
+    // never allow.
+    for (const tooShort of [0, 1, 59]) {
+      expect(() => withdrawalUnlockAt(requestedAt, tooShort)).toThrow();
+    }
+    expect(MIN_WITHDRAWAL_COOLDOWN_SECONDS).toBe(60);
+  });
+
+  test("recovers the cooldown a request was created under", () => {
+    const requestedAt = 1_700_000_000n;
+    for (const cooldown of [60n, 120n, 3_600n, BigInt(WITHDRAWAL_COOLDOWN_SECONDS)]) {
+      const unlockAt = withdrawalUnlockAt(requestedAt, cooldown);
+      expect(withdrawalCooldownSeconds(requestedAt, unlockAt)).toBe(cooldown);
+    }
+    expect(() => withdrawalCooldownSeconds(1_000n, 999n)).toThrow();
   });
 
   test("conserves aggregate stake, payout, reserve, and house PnL", () => {
