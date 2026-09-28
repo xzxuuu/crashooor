@@ -115,7 +115,10 @@ describe("program deployment", () => {
     expect(result.bufferClosed).toBe(true);
     const deployCall = calls.find((call) => call.includes("deploy"));
     expect(deployCall).toBeDefined();
-    expect(deployCall).toContain("--use-rpc");
+    // Regression guard. --use-rpc routes every program write transaction through
+    // the rate limited public RPC, which exhausts the client retry budget on a
+    // 546 KB artifact and reports "Max retries exceeded".
+    expect(deployCall).not.toContain("--use-rpc");
     expect(verified).toEqual([[address, 546000]]);
   });
 

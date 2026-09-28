@@ -155,9 +155,14 @@ export async function deployProgram(options: DeployOptions): Promise<{
 
   const expectedDataLength = (await stat(options.programPath)).size;
 
-  // Large programs must go through the RPC path. The default TPU path fragments
-  // a 546 KB write and can fail with "Data writes to account failed: Max retries
-  // exceeded" under load.
+  // Do NOT pass --use-rpc here. That flag sends every program write transaction
+  // to the configured RPC endpoint instead of straight to validator TPUs. A
+  // 546 KB artifact is ~500 write transactions, and pushing them through the
+  // rate limited public devnet RPC exhausts the client's confirmation retry
+  // budget and reports "Data writes to account failed: Max retries exceeded".
+  // That error is client side, from send_and_confirm_transactions_in_parallel,
+  // not an on chain size limit: a padded 547,440 byte no-op deploys fine on the
+  // default TPU/QUIC path at the same size that fails with --use-rpc.
   const priority =
     options.computeUnitPriceMicroLamports === undefined
       ? []
@@ -167,7 +172,6 @@ export async function deployProgram(options: DeployOptions): Promise<{
     "deploy",
     "--url",
     options.url,
-    "--use-rpc",
     ...priority,
     "--keypair",
     options.keypairPath,

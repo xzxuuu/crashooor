@@ -137,21 +137,40 @@ DEPLOY_URL=devnet \
 `deploy:program` re-derives the address from the keypair, refuses to proceed when the program address already holds a non program account, refuses to upload when the fee wallet cannot cover the peak rent, uploads, and verifies the program is visible on the cluster before reporting success.
 
 
-## Devnet program size limit (measured 2026-09-28)
+## Devnet deploy failure: root cause (measured 2026-09-28)
 
-Not a guess. A throwaway no-op Anchor program (64,120 bytes) deploys to devnet
-cleanly. The same program padded to 547,672 bytes fails with the exact error our
-real deploy produced:
+Not a size limit. The error we hit four times,
 
 ```
 Data writes to account failed: Custom error: Max retries exceeded
 ```
 
-The release artifact is 546,000 bytes, just under the failing probe, and a bare
-Anchor program with one no-op instruction is 64,120 bytes. So roughly 482 KB of
-our binary is our own code and its dependencies, and the failure is a devnet
-upload size ceiling, not a defect in this program.
+is **client side**. `strings` on the `solana` binary puts it in
+`send_and_confirm_transactions_in_parallel.rs`, alongside "Blockhash expired.
+retries remaining". It is the confirmation retry loop giving up, not an on chain
+loader rejection.
 
-Reducing `opt-level` to `"s"` makes the artifact *larger* (567,192 bytes), so
-`"z"` is already the right choice. Further reduction has to come from dropping
-dependencies, primarily `anchor-spl`.
+Cause: `--use-rpc`. That flag sends each program write transaction to the
+configured RPC endpoint rather than straight to validator TPUs. A 546 KB artifact
+is roughly 500 write transactions, and pushing them through the rate limited
+public devnet RPC exhausts the retry budget.
+
+Controlled A/B on a padded no-op program, same artifact, same day:
+
+| Size | `--use-rpc` | default TPU/QUIC |
+|---|---|---|
+| 547,440 B | fails | **deployed** |
+
+So the artifact deploys at full size. No dependency trimming is required, and the
+planned `anchor-spl` removal (to drop Token-2022) is unnecessary. What is worth
+keeping: `opt-level = "s"` is larger than `"z"` (567,192 vs 546,000 bytes), and
+with `lto = "fat"` a dependency that is never called costs zero bytes, so
+dependency lists are not a size lever on their own.
+
+`scripts/deploy-program.ts` had a comment asserting the opposite ("Large programs
+must go through the RPC path"). It was wrong and it was the bug. There is now a
+regression test asserting `--use-rpc` is absent.
+
+Also measured, since it cost time: failed deploys leave the **fee payer** as the
+buffer authority, not the program, so a failed attempt is reclaimable immediately
+with the ops keypair and costs about 0.00001 SOL rather than the rent.
