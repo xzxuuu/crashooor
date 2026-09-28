@@ -328,7 +328,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         ...history.filter((entry) => entry.roundId !== finalizedRoundId),
       ].slice(0, 20);
     }
-    if (event.type === "round_settled" && event.round_id) {
+    if ((event.type === "round_settled" || event.type === "round_expired") && event.round_id) {
       history = history.map((entry) =>
         entry.roundId === event.round_id
           ? { ...entry, status: state.round?.phase ?? entry.status }

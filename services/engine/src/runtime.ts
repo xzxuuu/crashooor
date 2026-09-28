@@ -238,6 +238,25 @@ export class EngineRuntime {
     return round;
   }
 
+  /**
+   * Moves the active round to expired once its finalization deadline has passed.
+   *
+   * This exists because the controller could expire and the runtime could refund,
+   * but nothing connected the two: a round the chain expired left the engine
+   * holding locked stake with no public way to release it, even though the
+   * observer correctly emitted refund steps. Refunds still go through
+   * refundBet, one bet at a time, and only work once this has been called.
+   */
+  expireRound(
+    atMs = this.now(),
+    deadlineMs = this.current?.expirationDeadlineMs ?? null,
+  ): EngineRound {
+    const round = this.controller.expire(atMs, deadlineMs);
+    this.emit("round_expired", round.roundId.toString(), this.controller.snapshotData());
+    this.emitBankroll();
+    return round;
+  }
+
   refundBet(stakeLamports: bigint, reservedPayoutLamports: bigint): void {
     this.controller.applyRefund(stakeLamports, reservedPayoutLamports);
     const round = this.controller.current;

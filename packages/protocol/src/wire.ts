@@ -11,6 +11,7 @@ export const EVENT_TYPES = [
   "round_ready_to_finalize",
   "round_finalized",
   "round_settled",
+  "round_expired",
   "bankroll",
   "heartbeat",
   "error",
@@ -352,6 +353,12 @@ function validateEventData(type: EventType, roundId: string | null, data: WireEv
     }
     return;
   }
+  if (type === "round_expired") {
+    if (roundId === null || data.phase !== "expired") {
+      throw new Error("expired round is invalid");
+    }
+    return;
+  }
   if (type === "bet") {
     if (roundId === null) throw new Error("bet round is invalid");
     requireDecimal(data.stake_lamports, "stake_lamports");
@@ -573,6 +580,7 @@ const ROUND_SCOPED_EVENTS: ReadonlySet<string> = new Set([
   "round_ready_to_finalize",
   "round_finalized",
   "round_settled",
+  "round_expired",
   "tick",
   "bet",
   "cashout",

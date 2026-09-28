@@ -3,12 +3,15 @@ import type { DecodedUserBet } from "@crashooor/chain";
 import type { ChainView } from "../src/observer";
 import { ChainReconciler, type ReconcilerRuntime } from "../src/reconciler";
 import { EngineRuntime } from "../src/runtime";
-import type { FinalizationObservation } from "../src/state";
+import { type FinalizationObservation, RoundController } from "../src/state";
 import {
+  COMMITMENT,
   finalizationEvidence as evidence,
   NOW_MS,
   PREIMAGE,
+  ROOT,
   round,
+  SIBLING,
   spyRuntime,
   chainView as view,
 } from "./fixtures";
@@ -32,6 +35,47 @@ function reconciler(
     }),
   };
 }
+
+describe("expired chain rounds", () => {
+  test("the engine can drive a round to expired and release the stake", () => {
+    // Regression: the engine had no public path to the expired phase. The
+    // controller could expire and the runtime could refund, but nothing on
+    // EngineRuntime reached controller.expire, so a round the chain expired
+    // would leave the engine holding locked stake forever with no way to release
+    // it, even though the observer correctly emitted refund steps.
+    const runtime = new EngineRuntime({
+      controller: new RoundController({ requireMerkleProof: false, now: () => 1_000 }),
+    });
+    runtime.commitRound({
+      roundId: 4n,
+      seedCommitment: COMMITMENT,
+      merkleRoot: ROOT,
+      merkleDepth: 1,
+      merkleTreeSize: 2n,
+      payoutCapLamports: 30n,
+      expirationDeadlineMs: 2_000,
+      merkleProof: [SIBLING],
+      merkleLeafIndex: 0n,
+    });
+    runtime.applyBet({ roundId: 4n, stakeLamports: 10n, autoCashoutBps: 20_000n });
+
+    const bankrollBefore = runtime.snapshotData().bankroll as Record<string, string>;
+    expect(bankrollBefore?.locked).toBe("10");
+    expect(bankrollBefore?.reserved).toBe("20");
+
+    // The deadline has not elapsed yet, so expiring must refuse.
+    expect(() => runtime.expireRound(1_999)).toThrow("deadline");
+
+    const expired = runtime.expireRound(2_000);
+    expect(expired.phase).toBe("expired");
+
+    runtime.refundBet(10n, 20n);
+    const after = runtime.snapshotData().bankroll as Record<string, string>;
+    expect(after?.locked).toBe("0");
+    expect(after?.reserved).toBe("0");
+    expect(runtime.current?.refundedBets).toBe(1n);
+  });
+});
 
 describe("chain reconciler", () => {
   test("commits a round the engine has not seen without starting the curve", async () => {
