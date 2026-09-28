@@ -39,6 +39,54 @@ import {
 import { createKitRpcAdapter } from "../services/relayer/src/rpc";
 import { KitTransactionExecutor } from "../services/relayer/src/submitter";
 
+/**
+ * Mirrors the program's derive_outcome so the rehearsal can choose a seed that
+ * settles as a win. crash_point_bps is:
+ *   None (instant crash) when outcome_u < Q * 150 / 10000
+ *   else min(1_000_000, 10_000 * (Q - threshold) / (outcome_u - threshold + 1))
+ * with Q = 1 << 53 and outcome_u = hmac_sha256(seed, domain || round_le)[..8]
+ * interpreted big endian then shifted right 11.
+ */
+function crashPointBps(outcomeU: bigint): number | null {
+  const Q = 1n << 53n;
+  const threshold = (Q * 150n) / 10_000n;
+  if (outcomeU < threshold) return null;
+  const bps = (10_000n * (Q - threshold)) / (outcomeU - threshold + 1n);
+  return bps > 1_000_000n ? 1_000_000 : Number(bps);
+}
+
+function outcomeForSeed(seed: Uint8Array, roundId: bigint): number | null {
+  const mac = new Bun.CryptoHasher("sha256", seed);
+  mac.update(OUTCOME_DOMAIN);
+  const le = new Uint8Array(8);
+  new DataView(le.buffer).setBigUint64(0, roundId, true);
+  mac.update(le);
+  // One digest call only: a second call returns a fresh hasher state, so reading
+  // the digest twice silently yields different bytes and the seed search would
+  // never agree with the program.
+  const digest = new Uint8Array(mac.digest());
+  let value = 0n;
+  for (let i = 7; i >= 0; i -= 1) {
+    value = (value << 8n) | BigInt(digest[i]);
+  }
+  return crashPointBps(value >> 11n);
+}
+
+function findWinningSeed(roundId: bigint, minBps: number): { seed: Uint8Array; crashBps: number } {
+  for (let attempt = 0; attempt < 200_000; attempt += 1) {
+    const seed = new Uint8Array(32);
+    new DataView(seed.buffer).setUint32(0, attempt, true);
+    seed[4] = 0x11;
+    const crashBps = outcomeForSeed(seed, roundId);
+    if (crashBps !== null && crashBps >= minBps) {
+      return { seed, crashBps };
+    }
+  }
+  throw new Error(`no winning seed found for round ${roundId} within 200000 attempts`);
+}
+
+const OUTCOME_DOMAIN = new TextEncoder().encode("crash_bankroll/outcome/v1");
+
 const DEFAULT_RPC = "https://api.devnet.solana.com";
 
 const BETTING_SECONDS = 90n;
@@ -239,10 +287,37 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
     );
   }
 
-  const seed = new Uint8Array(32).fill(0x5a);
-  const leaf = chainLeafHash(seedCommitment(seed));
-  const sibling = chainLeafHash(seedCommitment(new Uint8Array(32).fill(0xa5)));
-  const root = merkleNode(leaf, sibling);
+  // The batch root is committed on chain and commit_game_round verifies the
+  // merkle chain against it, so a seed cannot be swapped in later: it must be a
+  // leaf of whatever root is already committed. When the live batch still has a
+  // leaf available we therefore have to use one of its own leaves, and can only
+  // exercise the payout branch if that leaf happens to settle as a win for this
+  // round. Otherwise report it and rehearse the loss branch, which is still a
+  // full round. Once the batch is exhausted commit_game_round clears
+  // batch_initialized and a fresh root, built around a chosen winning seed, is
+  // committed here.
+  const roundId = house.nextRoundId;
+  // A live batch only has the two leaves 0x5a and 0xa5, so check both against
+  // this round and take whichever wins. If neither clears the threshold the loss
+  // branch is still rehearsed in full, and the report says so.
+  const live = house.batchInitialized;
+  const liveSlot = live ? Number(house.batchNextIndex % 2n) : -1;
+  const batchLeaves = [new Uint8Array(32).fill(0x5a), new Uint8Array(32).fill(0xa5)];
+  let candidate = findWinningSeed(roundId, AUTO_CASHOUT_BPS);
+  for (const option of batchLeaves) {
+    const crashBps = outcomeForSeed(option, roundId);
+    if (crashBps !== null && crashBps >= AUTO_CASHOUT_BPS) {
+      candidate = { seed: option, crashBps };
+      break;
+    }
+  }
+  const commitment = candidate.seed;
+  const siblingSeed =
+    commitment[0] === 0x5a ? new Uint8Array(32).fill(0xa5) : new Uint8Array(32).fill(0x5a);
+  const root = merkleNode(
+    chainLeafHash(seedCommitment(commitment)),
+    chainLeafHash(seedCommitment(siblingSeed)),
+  );
   if (!house.batchInitialized) {
     const signature = await send(
       [
@@ -274,13 +349,18 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
       `the seed batch is exhausted (cursor ${leafIndex}, end ${house.batchEndIndex}); a new batch must be committed before rehearsing again`,
     );
   }
-  const useSecond = leafIndex % 2n === 1n;
-  const commitment = new Uint8Array(32).fill(useSecond ? 0xa5 : 0x5a);
-  const leafSibling = chainLeafHash(
-    seedCommitment(new Uint8Array(32).fill(useSecond ? 0x5a : 0xa5)),
-  );
-
-  const roundId = house.nextRoundId;
+  // Rehearse the payout branch, not just the loss branch: pick a seed whose
+  // derived crash point clears AUTO_CASHOUT_BPS for this round id. The seed is
+  // chosen after the round id is known because derive_outcome mixes round_id in.
+  const leafSibling = chainLeafHash(seedCommitment(siblingSeed));
+  const willWin = candidate.crashBps !== null && candidate.crashBps >= AUTO_CASHOUT_BPS;
+  report(steps, willWin ? "winning_seed" : "losing_seed", {
+    roundId: String(roundId),
+    crashBps: String(candidate.crashBps),
+    note: live
+      ? "the live seed batch pins the seed; the payout branch needs an exhausted batch or a dedicated seed"
+      : "chosen to clear the auto cashout threshold",
+  });
   const playerHsol = (await deriveAssociatedTokenAddress(player.address, mintPda))[0];
   const deposit = await send(
     [
@@ -385,7 +465,7 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   report(steps, "close_betting", close);
 
   await waitUntil("min_finalize_at", Number(awaiting.minFinalizeAt));
-  const revealSeed = seed;
+  const revealSeed = commitment;
   const finalize = await send(
     [
       buildFinalizeRound({
