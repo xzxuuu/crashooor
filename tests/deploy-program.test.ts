@@ -110,7 +110,10 @@ describe("program deployment", () => {
     });
     expect(result.programId).toBe(address);
     expect(result.signature).toBe("sig: 5x");
-    expect(result.dataLength).toBe(546000);
+    // The artifact size changes whenever the program changes, so read it rather
+    // than pinning a number that only ever breaks.
+    const artifactSize = (await readFile("target/deploy/crash_bankroll.so")).byteLength;
+    expect(result.dataLength).toBe(artifactSize);
     expect(result.authority).toBe(address);
     expect(result.bufferClosed).toBe(true);
     const deployCall = calls.find((call) => call.includes("deploy"));
@@ -119,7 +122,9 @@ describe("program deployment", () => {
     // the rate limited public RPC, which exhausts the client retry budget on a
     // 546 KB artifact and reports "Max retries exceeded".
     expect(deployCall).not.toContain("--use-rpc");
-    expect(verified).toEqual([[address, 546000]]);
+    expect(verified).toEqual([
+      [address, (await readFile("target/deploy/crash_bankroll.so")).byteLength],
+    ]);
   });
 
   test("fails when the live program is a different build", async () => {

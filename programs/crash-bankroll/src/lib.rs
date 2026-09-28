@@ -104,6 +104,15 @@ pub mod crash_bankroll {
         instructions::handle_request_withdraw(ctx, amount)
     }
 
+    /// Testing lever: shorten or restore the withdrawal cooldown for this house.
+    /// Clamped to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS.
+    pub fn set_withdrawal_cooldown(
+        ctx: Context<SetWithdrawalCooldown>,
+        cooldown_seconds: i64,
+    ) -> Result<()> {
+        instructions::handle_set_withdrawal_cooldown(ctx, cooldown_seconds)
+    }
+
     pub fn cancel_withdraw(ctx: Context<CancelWithdraw>) -> Result<()> {
         instructions::handle_cancel_withdraw(ctx)
     }

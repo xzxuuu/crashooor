@@ -98,6 +98,7 @@ pub fn handle_initialize_house(
     house.total_payout = 0;
     house.total_refunded = 0;
     house.house_pnl = 0;
+    house.cooldown_override_seconds = 0;
 
     validate_vault(&ctx.accounts.vault.to_account_info())?;
     validate_mint_account(&ctx.accounts.hsol_mint.to_account_info(), &house.key())?;
@@ -369,4 +370,39 @@ pub fn assert_bankroll_consistent(
         CrashBankrollError::BankrollInsolvent
     );
     Ok(())
+}
+
+/// Sets the per house withdrawal cooldown override. Authority only, and clamped
+/// so it can never be 0 or negative: this is a testing lever, not a way to turn
+/// the withdrawal path into an instant drain. Passing 0 restores the full 24 hour
+/// default.
+pub fn handle_set_withdrawal_cooldown(
+    ctx: Context<SetWithdrawalCooldown>,
+    cooldown_seconds: i64,
+) -> Result<()> {
+    require_keys_eq!(
+        ctx.accounts.house.authority,
+        ctx.accounts.authority.key(),
+        CrashBankrollError::Unauthorized
+    );
+    if cooldown_seconds != 0 {
+        require!(
+            cooldown_seconds >= MIN_WITHDRAWAL_COOLDOWN_SECONDS,
+            CrashBankrollError::InvalidWithdrawalCooldown
+        );
+    }
+    ctx.accounts.house.cooldown_override_seconds = cooldown_seconds;
+    Ok(())
+}
+
+#[derive(Accounts)]
+pub struct SetWithdrawalCooldown<'info> {
+    #[account(
+        mut,
+        has_one = authority,
+        seeds = [HOUSE_BANKROLL_SEED],
+        bump
+    )]
+    pub house: Account<'info, HouseBankroll>,
+    pub authority: Signer<'info>,
 }

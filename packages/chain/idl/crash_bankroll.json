@@ -1701,6 +1701,65 @@
       ]
     },
     {
+      "name": "set_withdrawal_cooldown",
+      "docs": [
+        "Testing lever: shorten or restore the withdrawal cooldown for this house.",
+        "Clamped to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS."
+      ],
+      "discriminator": [
+        44,
+        37,
+        148,
+        162,
+        198,
+        68,
+        40,
+        246
+      ],
+      "accounts": [
+        {
+          "name": "house",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  117,
+                  115,
+                  101,
+                  95,
+                  98,
+                  97,
+                  110,
+                  107,
+                  114,
+                  111,
+                  108,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "house"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "cooldown_seconds",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "settle_cashout",
       "discriminator": [
         251,
@@ -2502,186 +2561,191 @@
     },
     {
       "code": 6009,
+      "name": "InvalidWithdrawalCooldown",
+      "msg": "Withdrawal cooldown override is below the minimum"
+    },
+    {
+      "code": 6010,
       "name": "TokenAccountAlreadyInitialized",
       "msg": "The token account is already initialized"
     },
     {
-      "code": 6010,
+      "code": 6011,
       "name": "TokenAccountNotInitialized",
       "msg": "The token account is not initialized"
     },
     {
-      "code": 6011,
+      "code": 6012,
       "name": "ActiveRoundExists",
       "msg": "An active round already exists"
     },
     {
-      "code": 6012,
+      "code": 6013,
       "name": "ActiveRoundMismatch",
       "msg": "No matching active round exists"
     },
     {
-      "code": 6013,
+      "code": 6014,
       "name": "BettingClosed",
       "msg": "Round is not in the betting window"
     },
     {
-      "code": 6014,
+      "code": 6015,
       "name": "BettingStillOpen",
       "msg": "Round betting window is still active"
     },
     {
-      "code": 6015,
+      "code": 6016,
       "name": "FinalizationTooEarly",
       "msg": "Round cannot be finalized yet"
     },
     {
-      "code": 6016,
+      "code": 6017,
       "name": "RoundExpired",
       "msg": "Round has already expired"
     },
     {
-      "code": 6017,
+      "code": 6018,
       "name": "RoundNotFinalized",
       "msg": "Round is not finalized"
     },
     {
-      "code": 6018,
+      "code": 6019,
       "name": "RoundHasUnsettledBets",
       "msg": "Round has unsettled bets"
     },
     {
-      "code": 6019,
+      "code": 6020,
       "name": "DuplicateBet",
       "msg": "Duplicate bet for player and round"
     },
     {
-      "code": 6020,
+      "code": 6021,
       "name": "InvalidAutoCashOut",
       "msg": "Invalid auto cash-out"
     },
     {
-      "code": 6021,
+      "code": 6022,
       "name": "BetExceedsPayoutCap",
       "msg": "Bet exceeds the round payout cap"
     },
     {
-      "code": 6022,
+      "code": 6023,
       "name": "PayoutCapExceeded",
       "msg": "Reserved payout would exceed the round cap"
     },
     {
-      "code": 6023,
+      "code": 6024,
       "name": "AggregatePayoutCapExceeded",
       "msg": "Aggregate payout would exceed the round cap"
     },
     {
-      "code": 6024,
+      "code": 6025,
       "name": "BetAlreadyTerminal",
       "msg": "Bet is already terminal"
     },
     {
-      "code": 6025,
+      "code": 6026,
       "name": "SeedCommitmentMismatch",
       "msg": "Seed commitment mismatch"
     },
     {
-      "code": 6026,
+      "code": 6027,
       "name": "SeedBatchAlreadyInitialized",
       "msg": "Seed batch is already initialized"
     },
     {
-      "code": 6027,
+      "code": 6028,
       "name": "SeedBatchNotInitialized",
       "msg": "Seed batch is not initialized"
     },
     {
-      "code": 6028,
+      "code": 6029,
       "name": "SeedBatchCursorMismatch",
       "msg": "Seed batch cursor mismatch"
     },
     {
-      "code": 6029,
+      "code": 6030,
       "name": "InvalidMerkleProofLength",
       "msg": "Invalid Merkle proof length"
     },
     {
-      "code": 6030,
+      "code": 6031,
       "name": "InvalidMerklePathBits",
       "msg": "Invalid Merkle path bits"
     },
     {
-      "code": 6031,
+      "code": 6032,
       "name": "MerkleProofMismatch",
       "msg": "Merkle proof mismatch"
     },
     {
-      "code": 6032,
+      "code": 6033,
       "name": "InvalidMerkleRoot",
       "msg": "Merkle root cannot be zero"
     },
     {
-      "code": 6033,
+      "code": 6034,
       "name": "SeedBatchTooLarge",
       "msg": "Seed batch is too large"
     },
     {
-      "code": 6034,
+      "code": 6035,
       "name": "WithdrawalNotActive",
       "msg": "Withdrawal is not active"
     },
     {
-      "code": 6035,
+      "code": 6036,
       "name": "CooldownNotElapsed",
       "msg": "Withdrawal cooldown has not elapsed"
     },
     {
-      "code": 6036,
+      "code": 6037,
       "name": "WithdrawalAlreadyTerminal",
       "msg": "Withdrawal request already has a terminal state"
     },
     {
-      "code": 6037,
+      "code": 6038,
       "name": "BankrollInsolvent",
       "msg": "Withdrawal would make bankroll accounting inconsistent"
     },
     {
-      "code": 6038,
+      "code": 6039,
       "name": "InvalidEscrow",
       "msg": "Invalid withdrawal escrow"
     },
     {
-      "code": 6039,
+      "code": 6040,
       "name": "EscrowNotEmpty",
       "msg": "Escrow already holds native SOL"
     },
     {
-      "code": 6040,
+      "code": 6041,
       "name": "InsufficientVaultLamports",
       "msg": "Insufficient vault lamports"
     },
     {
-      "code": 6041,
+      "code": 6042,
       "name": "InsufficientTokenBalance",
       "msg": "Insufficient hSOL token balance"
     },
     {
-      "code": 6042,
+      "code": 6043,
       "name": "InvalidBet",
       "msg": "Invalid round or player for bet"
     },
     {
-      "code": 6043,
+      "code": 6044,
       "name": "InvalidStateTransition",
       "msg": "Invalid state transition"
     },
     {
-      "code": 6044,
+      "code": 6045,
       "name": "FinalizationWindowClosed",
       "msg": "The finalization window has closed"
     },
     {
-      "code": 6045,
+      "code": 6046,
       "name": "NoHouseSurplus",
       "msg": "No withdrawable house surplus"
     }
@@ -3216,6 +3280,16 @@
           {
             "name": "house_pnl",
             "type": "i128"
+          },
+          {
+            "name": "cooldown_override_seconds",
+            "docs": [
+              "Seconds to use instead of the 24 hour default when 0, otherwise clamped",
+              "to at least MIN_WITHDRAWAL_COOLDOWN_SECONDS. Exists so a test cluster can",
+              "exercise the withdrawal path without a day long wait. On a real",
+              "deployment this stays 0 and the full cooldown always applies."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -3443,6 +3517,10 @@
           },
           {
             "name": "unlock_at",
+            "type": "i64"
+          },
+          {
+            "name": "cooldown_seconds",
             "type": "i64"
           },
           {

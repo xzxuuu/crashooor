@@ -65,6 +65,8 @@ export type DecodedHouseBankroll = {
   totalPayout: bigint;
   totalRefunded: bigint;
   housePnl: bigint;
+  /** 0 means the full 24 hour withdrawal cooldown applies. */
+  cooldownOverrideSeconds: bigint;
 };
 
 export type DecodedUserBet = {
@@ -86,6 +88,8 @@ export type DecodedWithdrawalRequest = {
   amount: bigint;
   requestedAt: bigint;
   unlockAt: bigint;
+  /** The cooldown this request was created with, so an override is auditable. */
+  cooldownSeconds: bigint;
   state: "Requested" | "Withdrawn" | "Canceled";
 };
 
@@ -287,6 +291,7 @@ function decodeHouseBankroll(reader: BorshReader): DecodedHouseBankroll {
     totalPayout: reader.u64(),
     totalRefunded: reader.u64(),
     housePnl: reader.i128(),
+    cooldownOverrideSeconds: reader.i64(),
   };
 }
 
@@ -324,6 +329,7 @@ function decodeWithdrawalRequest(reader: BorshReader): DecodedWithdrawalRequest 
   const amount = reader.u64();
   const requestedAt = reader.i64();
   const unlockAt = reader.i64();
+  const cooldownSeconds = reader.i64();
   const state = states[reader.u8()];
   if (!state) {
     throw new Error("invalid withdrawal state");
@@ -335,6 +341,7 @@ function decodeWithdrawalRequest(reader: BorshReader): DecodedWithdrawalRequest 
     amount,
     requestedAt,
     unlockAt,
+    cooldownSeconds,
     state,
   };
 }

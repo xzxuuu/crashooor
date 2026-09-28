@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { INSTRUCTION_NAMES } from "@crashooor/chain";
 import { isJobAction, JOB_ACTIONS, type JobAction } from "../src/jobs";
 
-const RELAYER_EXCLUDED_INSTRUCTIONS = new Set(["initialize_house", "sweep_house"]);
+// Authority-only admin levers that must never be relayed on a user's behalf:
+// they either create the house or move its funds.
+const RELAYER_EXCLUDED_INSTRUCTIONS = new Set([
+  "initialize_house",
+  "sweep_house",
+  "set_withdrawal_cooldown",
+]);
 
 describe("relayer job actions", () => {
   test("covers every relayerable program instruction", () => {

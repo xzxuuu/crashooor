@@ -6,11 +6,26 @@ if (!toolchain) {
   process.exit(0);
 }
 
-const build = Bun.spawn([toolchain, "--manifest-path", "programs/crash-bankroll/Cargo.toml"], {
-  cwd: `${import.meta.dir}/..`,
-  stdout: "pipe",
-  stderr: "pipe",
-});
+// cargo-build-sbf defaults to platform-tools v1.52 (rustc 1.89), which predates
+// stabilized edition2024. anchor-syn pulls in sha2 0.11 -> digest 0.11 ->
+// block-buffer 0.12.1, whose manifest needs edition2024, so the default toolchain
+// fails to even parse the dependency tree. v1.57 (cargo 1.95) builds it.
+const toolsVersion = Bun.env.SBPF_TOOLS_VERSION ?? "v1.57";
+
+const build = Bun.spawn(
+  [
+    toolchain,
+    "--tools-version",
+    toolsVersion,
+    "--manifest-path",
+    "programs/crash-bankroll/Cargo.toml",
+  ],
+  {
+    cwd: `${import.meta.dir}/..`,
+    stdout: "pipe",
+    stderr: "pipe",
+  },
+);
 const [stdout, stderr, exitCode] = await Promise.all([
   new Response(build.stdout).text(),
   new Response(build.stderr).text(),

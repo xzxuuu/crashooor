@@ -14,6 +14,7 @@ import {
   buildRefundExpiredRound,
   buildRequestWithdraw,
   buildSettleCashout,
+  buildSetWithdrawalCooldown,
   buildSweepHouse,
   buildWithdraw,
   decodeKnownAccount,
@@ -739,6 +740,110 @@ describe("release artifact in process", () => {
     expect(house.reservedPayout).toBe(cap);
     expect(house.lockedSol).toBe(cap);
     expect(lamports(h.svm, h.vault)).toBe(VAULT_LAMPORTS + cap);
+  });
+
+  test("clamps a withdrawal cooldown override to the minimum", async () => {
+    const h = await harness();
+    await setUpHouse(h);
+
+    const setCooldown = (cooldownSeconds: bigint) =>
+      h.send([
+        buildSetWithdrawalCooldown({
+          house: h.house,
+          authority: h.authority,
+          cooldownSeconds,
+        }),
+      ]);
+
+    // Anything under the floor is rejected outright, so the override can never
+    // be turned into an instant drain.
+    const tooShort = await setCooldown(1n);
+    expect(tooShort.ok).toBe(false);
+    expect(tooShort.errorName).toBe("InvalidWithdrawalCooldown");
+    const zeroMeansDefault = await setCooldown(0n);
+    expect(zeroMeansDefault.errorText).toBeNull();
+
+    const sixty = await setCooldown(60n);
+    expect(sixty.errorText).toBeNull();
+    const house = decode(h.svm, h.house) as { cooldownOverrideSeconds: bigint };
+    expect(house.cooldownOverrideSeconds).toBe(60n);
+  });
+
+  test("a cooldown override shortens the wait and is recorded on the request", async () => {
+    const h = await harness();
+    await setUpHouse(h);
+
+    const override = await h.send([
+      buildSetWithdrawalCooldown({ house: h.house, authority: h.authority, cooldownSeconds: 120n }),
+    ]);
+    expect(override.errorText).toBeNull();
+
+    const depositAmount = 5_000_000_000n;
+    const playerHsol = (await deriveAssociatedTokenAddress(h.authority.address, h.mint))[0];
+    await h.send([
+      buildDeposit({
+        depositor: h.authority,
+        recipient: playerHsol,
+        house: h.house,
+        vault: h.vault,
+        hsol_mint: h.mint,
+        amount: depositAmount,
+      }),
+    ]);
+
+    const escrow = (await deriveWithdrawalEscrow(h.authority.address))[0];
+    const escrowHsol = (await deriveAssociatedTokenAddress(escrow, h.mint))[0];
+    const request = (await deriveWithdrawalRequest(h.authority.address))[0];
+    const withdrawAmount = depositAmount - 1_000_000_000n;
+    const requested = await h.send([
+      buildRequestWithdraw({
+        owner: h.authority,
+        house: h.house,
+        vault: h.vault,
+        hsol_mint: h.mint,
+        owner_hsol: playerHsol,
+        escrow,
+        escrow_hsol: escrowHsol,
+        request,
+        amount: withdrawAmount,
+      }),
+    ]);
+    expect(requested.errorText).toBeNull();
+
+    const record = decode(h.svm, request) as {
+      state: string;
+      unlockAt: bigint;
+      requestedAt: bigint;
+      cooldownSeconds: bigint;
+    };
+    expect(record.state).toBe("Requested");
+    // The request records the cooldown it was created under, not the 24h default.
+    expect(record.cooldownSeconds).toBe(120n);
+    expect(record.unlockAt - record.requestedAt).toBe(120n);
+
+    const withdraw = () =>
+      h.send([
+        buildWithdraw({
+          house: h.house,
+          request,
+          owner: h.authority,
+          hsol_mint: h.mint,
+          vault: h.vault,
+          escrow,
+          escrow_hsol: escrowHsol,
+        }),
+      ]);
+
+    h.clock(record.unlockAt - 1n);
+    const early = await withdraw();
+    expect(early.ok).toBe(false);
+    expect(early.errorName).toBe("CooldownNotElapsed");
+
+    h.clock(record.unlockAt);
+    const unlocked = await withdraw();
+    expect(unlocked.errorText).toBeNull();
+    expect(tokenAmount(h.svm, playerHsol)).toBe(depositAmount - withdrawAmount);
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(0n);
   });
 
   test("unlocks a withdrawal only after the 24 hour cooldown", async () => {

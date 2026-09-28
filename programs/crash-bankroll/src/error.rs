@@ -20,6 +20,8 @@ pub enum CrashBankrollError {
     InvalidMint,
     #[msg("Invalid hSOL token account")]
     InvalidTokenAccount,
+    #[msg("Withdrawal cooldown override is below the minimum")]
+    InvalidWithdrawalCooldown,
     #[msg("The token account is already initialized")]
     TokenAccountAlreadyInitialized,
     #[msg("The token account is not initialized")]

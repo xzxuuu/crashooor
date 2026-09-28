@@ -32,6 +32,10 @@ pub const MAX_AUTO_CASH_OUT_BPS: u32 = 999_999;
 pub const MAX_CRASH_BPS: u32 = 1_000_000;
 #[constant]
 pub const WITHDRAWAL_COOLDOWN_SECONDS: i64 = 86_400;
+/// The shortest cooldown a request may be created with. Kept far above zero so
+/// an override can never turn the withdrawal path into an instant drain, and
+/// well above the few seconds a test needs.
+pub const MIN_WITHDRAWAL_COOLDOWN_SECONDS: i64 = 60;
 #[constant]
 pub const MAX_ROUND_DURATION_SECONDS: u64 = 604_800;
 pub const MAX_MERKLE_PROOF_LEVELS: usize = 24;
