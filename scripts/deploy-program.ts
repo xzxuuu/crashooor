@@ -105,6 +105,25 @@ export async function estimateDeployRent(programPath: string): Promise<DeployRen
   };
 }
 
+const CLUSTER_URLS: Record<string, string> = {
+  devnet: "https://api.devnet.solana.com",
+  testnet: "https://api.testnet.solana.com",
+  "mainnet-beta": "https://api.mainnet-beta.solana.com",
+  localhost: "http://127.0.0.1:8899",
+};
+
+/** The solana CLI accepts cluster monikers, but an RPC client needs a URL. */
+export function resolveClusterUrl(url: string): string {
+  if (url.startsWith("http://") || url.startsWith("https://")) {
+    return url;
+  }
+  const resolved = CLUSTER_URLS[url];
+  if (resolved === undefined) {
+    throw new DeployError("url", `unknown cluster ${url}`);
+  }
+  return resolved;
+}
+
 export async function deployProgram(options: DeployOptions): Promise<{
   programId: string;
   signature: string;
@@ -183,7 +202,10 @@ export async function deployProgram(options: DeployOptions): Promise<{
   }
   const signature = upload.stdout.trim().split("\n").pop() ?? "";
 
-  const live = await verify(options.url, options.programId, expectedDataLength);
+  const live = await verify(options.url, options.programId, expectedDataLength, {
+    run,
+    keypairPath: options.keypairPath,
+  });
   void expectedDataLength;
   return {
     programId: options.programId,
@@ -198,11 +220,13 @@ export async function verifyDeployedProgram(
   url: string,
   programId: string,
   expectedDataLength: number,
+  options: { run?: typeof DEFAULT_RUN; keypairPath?: string } = {},
 ): Promise<DeployVerification> {
-  const rpc = createSolanaRpc(url as `http://${string}`);
+  const endpoint = resolveClusterUrl(url);
+  const rpc = createSolanaRpc(endpoint as `http://${string}`);
   const account = await fetchEncodedAccount(rpc, address(programId), { commitment: "confirmed" });
   if (!account.exists) {
-    throw new DeployError("verify", `${programId} does not exist on ${url} yet`);
+    throw new DeployError("verify", `${programId} does not exist on ${endpoint} yet`);
   }
   if (!account.executable) {
     throw new DeployError(
@@ -227,12 +251,39 @@ export async function verifyDeployedProgram(
       `the program data account holds ${dataAccount.data.byteLength} bytes, less than the ${expectedDataLength} byte artifact`,
     );
   }
-  const authority = getAddressDecoder().decode(dataAccount.data.slice(12, 44));
-  const buffer = await rpc.getBalance(address(programId)).send();
+  // The upgrade authority lives in the loader's ProgramData header. Its exact
+  // offset is not something to infer from a hex dump: an earlier version read
+  // bytes 12..44, which is inside the ELF, and cheerfully reported a random
+  // pubkey as the authority. Ask the CLI, which owns this format, and fall back
+  // to "unknown" rather than inventing a value.
+  let authority = "unknown";
+  if (options.keypairPath !== undefined) {
+    try {
+      const configPath = `${Bun.env.TMPDIR ?? "/tmp"}/crashooor-verify-${process.pid}.yml`;
+      await Bun.write(
+        configPath,
+        `json_rpc_url: "${endpoint}"\nwebsocket_url: ""\nkeypair_path: ${options.keypairPath}\ncommitment: confirmed\n`,
+      );
+      const shown = options.run ?? DEFAULT_RUN;
+      const result = await shown("solana", [
+        "program",
+        "show",
+        programId,
+        "-C",
+        configPath,
+        "--url",
+        endpoint,
+      ]);
+      authority = result.stdout.match(/^Authority:\s*(\S+)/m)?.[1] ?? "unknown";
+    } catch {
+      authority = "unknown";
+    }
+  }
+  const balance = await rpc.getBalance(address(programId)).send();
   return {
     authority,
     dataLength: dataAccount.data.byteLength,
-    bufferClosed: Number(buffer.value) === 0,
+    bufferClosed: Number(balance.value) === 0,
   };
 }
 
