@@ -13,6 +13,7 @@ import {
   instructionDiscriminator,
   type Pda,
 } from "@crashooor/chain";
+import { WITHDRAWAL_COOLDOWN_SECONDS } from "@crashooor/protocol";
 import type { Instruction } from "@solana/kit";
 import { type BuildTransactionInput, Relayer, type SolanaRpcPort } from "../src";
 import { JOB_ACTIONS, type JobAction, type JobRecord, JobStore } from "../src/jobs";
@@ -135,6 +136,23 @@ describe("chain instruction resolver", () => {
       expect(built.signers).toContain(AUTHORITY);
       expect(built.computeUnitLimit).toBe(DEFAULT_COMPUTE_UNIT_LIMITS[action]);
     }
+  });
+
+  test("request_withdraw encodes the full 24h cooldown when the job does not set one", async () => {
+    // The cooldown is a per request argument now. A relayed job that does not
+    // specify one must still get the protocol default, and the encoded trailing
+    // u64 must be 86400, not zero: zero would be rejected on chain as below the
+    // program minimum.
+    const built = await resolver(availablePlayer).resolve(
+      job({ action: "request_withdraw", player: PLAYER, payload: { amount: 1_000 } }),
+    );
+    const data = Array.from(built.instructions[0].data ?? []);
+    const args = new DataView(Uint8Array.from(data.slice(8)).buffer);
+    const amount = args.getBigUint64(0, true);
+    const cooldown = args.getBigUint64(8, true);
+    expect(amount).toBe(1_000n);
+    expect(cooldown).toBe(BigInt(WITHDRAWAL_COOLDOWN_SECONDS));
+    expect(cooldown).toBe(86_400n);
   });
 
   test("authority-signed actions sign with the authority and never a player", async () => {

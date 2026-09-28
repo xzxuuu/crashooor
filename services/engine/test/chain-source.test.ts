@@ -38,6 +38,60 @@ function stubRpc(options: StubOptions = {}): ChainRpcPort {
   };
 }
 
+/**
+ * Real borsh bytes for a HouseBankroll so the reader's decode path is exercised.
+ * Written field by field from the IDL rather than padded, because a wrong offset
+ * here would decode into plausible looking nonsense and defeat the test.
+ */
+function encodeHouseAccount(options: {
+  hasActiveRound: boolean;
+  activeRoundId: bigint;
+  nextRoundId: bigint;
+}): string {
+  const data = new Uint8Array(304);
+  const view = new DataView(data.buffer);
+  // Account discriminator, or decodeKnownAccount rejects the bytes outright.
+  data.set([20, 197, 211, 45, 214, 36, 134, 1], 0);
+  let o = 8;
+  const u64 = (value: bigint) => {
+    view.setBigUint64(o, value, true);
+    o += 8;
+  };
+  const u8 = (value: number) => {
+    data[o] = value;
+    o += 1;
+  };
+  u8(1); // version
+  u8(254); // bump
+  u8(253); // vault_bump
+  u8(252); // mint_bump
+  data.fill(1, o, o + 32); // authority
+  o += 32;
+  u64(3n); // min_round_duration_seconds
+  u64(120n); // finalization_timeout_seconds
+  u64(options.activeRoundId);
+  u8(options.hasActiveRound ? 1 : 0);
+  u64(options.nextRoundId);
+  u8(0); // processing
+  u8(1); // batch_initialized
+  o += 32; // batch_root
+  u64(0n); // batch_start_index
+  u64(0n); // batch_next_index
+  u64(2n); // batch_end_index
+  u8(1); // batch_depth
+  u64(2n); // batch_tree_size
+  u64(2n); // batch_leaf_count
+  u64(0n); // locked_sol
+  u64(0n); // reserved_payout
+  u64(0n); // total_deposited
+  u64(0n); // total_withdrawn
+  u64(0n); // total_stake
+  u64(0n); // total_payout
+  u64(0n); // total_refunded
+  o += 16; // house_pnl, i128
+  return Buffer.from(data).toString("base64");
+}
+
 describe("chain state reader", () => {
   test("returns an empty view when the house does not exist", async () => {
     const reader = new ChainStateReader(stubRpc());
@@ -61,6 +115,50 @@ describe("chain state reader", () => {
     });
     const view = await reader.read();
     expect(view.unixSeconds).toBeGreaterThanOrEqual(before);
+  });
+
+  test("filters bets by round id at the UserBet round_id offset", async () => {
+    // The observer finds a round's bets with a memcmp at a hardcoded byte offset
+    // into the UserBet account: 8 byte discriminator, then version and bump, then
+    // round_id. If that prefix ever changes this silently matches the wrong
+    // bets or none at all, so pin the filter against the real layout.
+    const filters: unknown[] = [];
+    const [houseAddress] = await deriveHouseBankroll();
+    const reader = new ChainStateReader({
+      getAccountInfo: (address) => {
+        if (String(address) === String(houseAddress)) {
+          return {
+            send: async () => ({
+              context: { slot: 1n },
+              value: {
+                data: [
+                  encodeHouseAccount({ hasActiveRound: true, activeRoundId: 7n, nextRoundId: 8n }),
+                  "base64",
+                ],
+              },
+            }),
+          };
+        }
+        return { send: async () => ({ context: { slot: 1n }, value: null }) };
+      },
+      getProgramAccounts: (_address, config) => {
+        filters.push(...((config as { filters?: unknown[] }).filters ?? []));
+        return { send: async () => ({ context: { slot: 1n }, value: [] }) };
+      },
+    });
+    await reader.read();
+
+    const roundFilter = filters.find(
+      (filter) => (filter as { memcmp?: unknown }).memcmp !== undefined,
+    ) as { memcmp: { offset: number; bytes: string } } | undefined;
+    expect(roundFilter).toBeDefined();
+    expect(roundFilter?.memcmp.offset).toBe(10);
+
+    // The bytes must be round id 7 little endian at that offset, which is what
+    // the chain will actually be asked to match.
+    const expected = Buffer.alloc(8);
+    expected.writeBigUInt64LE(7n, 0);
+    expect(Buffer.from(roundFilter?.memcmp.bytes ?? "", "base64").equals(expected)).toBe(true);
   });
 
   test("requests confirmed account reads", async () => {
