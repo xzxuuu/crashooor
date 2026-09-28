@@ -23,6 +23,21 @@ master.set([
 ]);
 
 describe("frozen chain and outcome", () => {
+  test("matches the outcome the deployed program computed on devnet", () => {
+    // The strongest available cross check between this reference implementation
+    // and the on-chain one. Round 2 of the devnet rehearsal used a seed of
+    // 0x5a repeated 32 times, and finalize_round on
+    // 8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd reported crashBps 17510 at
+    // 9336ms. If the HMAC domain, the round id encoding, the >> 11 shift, the
+    // crash point formula or the timing curve drift between the two
+    // implementations, this fails.
+    const outcome = deriveOutcome(new Uint8Array(32).fill(0x5a), 2n);
+    expect(outcome.outcomeU).toBe(5_201_847_520_479_607n);
+    expect(outcome.crashBps).toBe(17_510n);
+    expect(outcome.instantCrash).toBe(false);
+    expect(outcome.crashTimeMillis).toBe(9_336n);
+  });
+
   test("continues the exact ten-million-leaf chain", () => {
     const s0 = firstSeed(CHAIN_DOMAIN, master);
     const s1 = nextSeed(CHAIN_DOMAIN, s0);

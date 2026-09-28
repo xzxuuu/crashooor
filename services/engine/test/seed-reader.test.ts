@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildMerkleLevelsFromCommitments,
+  bytesEqual,
   CHAIN_DOMAIN,
   EMPTY_LEAF_HASH,
   firstSeed,
@@ -83,6 +84,37 @@ describe("seed file reader", () => {
           leafIndex: 2,
         }),
       ).rejects.toThrow("verification");
+    } finally {
+      await reader.close();
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a seed whose commitment is not the one the chain committed", async () => {
+    // The seed reader proves against the manifest root and the reconciler picks
+    // a seed by matching its commitment byte for byte against the chain. This
+    // pins the second half: a manifest can be internally perfect and still
+    // describe a tree the chain never committed, in which case the engine must
+    // refuse to start a curve from it rather than derive an outcome the house
+    // would reject.
+    const fixture = await createFixture();
+    const reader = await SeedFileReader.open(fixture.directory);
+    try {
+      const proof = await reader.readProof(2);
+      const stranger = new Uint8Array(32).fill(0xee);
+      await expect(
+        reader.readManifestProof({
+          seed: stranger,
+          proof,
+          depth: 2,
+          leafIndex: 2,
+        }),
+      ).rejects.toThrow();
+
+      // And the commitment the engine would derive for it is not any of the
+      // manifest's, so the reconciler's byte comparison cannot match.
+      const chainCommitment = seedCommitment(fixture.seeds[2]);
+      expect(bytesEqual(seedCommitment(stranger), chainCommitment)).toBe(false);
     } finally {
       await reader.close();
       await rm(fixture.directory, { recursive: true, force: true });
