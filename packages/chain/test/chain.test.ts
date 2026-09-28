@@ -224,6 +224,24 @@ describe("canonical chain package", () => {
     });
   });
 
+  test("every exported builder names an instruction the IDL actually has", async () => {
+    // A builder for an instruction the IDL dropped would compile fine and only
+    // throw when called, which is how a removed instruction can linger as dead
+    // code. buildSetWithdrawalCooldown did exactly that.
+    const exported = Object.entries(await import("../src")).filter(
+      ([, value]) => typeof value === "function" && /^build[A-Z]/.test(value.name ?? ""),
+    );
+    expect(exported.length).toBeGreaterThan(10);
+    for (const [name] of exported) {
+      if (name === "buildIdlInstruction") continue;
+      const instruction = name
+        .replace(/^build/, "")
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .toLowerCase();
+      expect(INSTRUCTION_NAMES).toContain(instruction);
+    }
+  });
+
   test("rejects unknown instruction and account inputs", () => {
     expect(() =>
       buildIdlInstruction("close_betting", { round: player, unknown: player } as never, {

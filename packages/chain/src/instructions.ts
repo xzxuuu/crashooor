@@ -565,25 +565,6 @@ export function buildCancelWithdraw(input: CancelWithdrawInput): Instruction {
   });
 }
 
-export type SetWithdrawalCooldownInput = {
-  house: AccountInput;
-  authority: AccountInput;
-  cooldownSeconds: bigint;
-};
-
-/**
- * Sets the house's withdrawal cooldown override. Pass 0 to restore the full 24
- * hour default. Values below the program minimum are rejected on chain, so this
- * can never be used to drain a withdrawal instantly.
- */
-export function buildSetWithdrawalCooldown(input: SetWithdrawalCooldownInput): Instruction {
-  return buildIdlInstruction(
-    "set_withdrawal_cooldown",
-    { house: input.house, authority: input.authority },
-    { cooldown_seconds: input.cooldownSeconds },
-  );
-}
-
 export type WithdrawInput = {
   house: AccountInput;
   request: AccountInput;
