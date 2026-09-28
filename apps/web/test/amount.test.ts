@@ -10,6 +10,7 @@ import {
   parseBaseUnits,
   remainingPayoutCapacity,
   roundPayoutCapacity,
+  U64_MAX,
 } from "../src/lib/format/amount";
 
 describe("exact amount formatting", () => {
@@ -55,5 +56,26 @@ describe("exact amount formatting", () => {
     expect(remainingPayoutCapacity(1_000n, null)).toBeNull();
     expect(bankrollHeadroom(10_000n, 4_000n, 2_000n)).toBe(4_000n);
     expect(bankrollHeadroom(5_000n, 4_000n, 2_000n)).toBe(0n);
+  });
+
+  test("rejects an amount the program could not encode as a u64", () => {
+    // Every amount reaches the program as a u64. Without a bound the form
+    // accepted the value and the failure surfaced later as "unsigned
+    // instruction value is out of range" from the instruction builder, with no
+    // field to point at.
+    const ceiling = `${U64_MAX / 10n ** 9n}.${(U64_MAX % 10n ** 9n).toString().padStart(9, "0")}`;
+    expect(ceiling).toBe("18446744073.709551615");
+    expect(parseBaseUnits(ceiling, 9)).toBe(U64_MAX);
+
+    // The bound is the real u64 edge and not a convenient round number: the
+    // largest representable value parses, and exactly one lamport more does not.
+    const overByOne = "18446744073.709551616";
+    expect(() => parseBaseUnits(overByOne, 9)).toThrow("larger than");
+    expect(() => parseBaseUnits("20000000000", 9)).toThrow("larger than");
+    expect(() => parseBaseUnits("18446744074", 9)).toThrow("larger than");
+
+    // Normal amounts are unaffected.
+    expect(parseBaseUnits("1.5", 9)).toBe(1_500_000_000n);
+    expect(parseBaseUnits("0.000000001", 9)).toBe(1n);
   });
 });

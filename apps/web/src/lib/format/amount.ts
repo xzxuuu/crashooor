@@ -8,6 +8,9 @@ import {
 export const HSOL_DECIMALS = 9;
 export const LAMPORTS_PER_SOL = 1_000_000_000n;
 
+/** Largest value the program can accept, since every amount is a u64. */
+export const U64_MAX = (1n << 64n) - 1n;
+
 export function parseBaseUnits(value: string, decimals = HSOL_DECIMALS): bigint {
   const normalized = value.trim();
   if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(normalized)) {
@@ -18,7 +21,14 @@ export function parseBaseUnits(value: string, decimals = HSOL_DECIMALS): bigint 
     throw new Error(`Amount supports at most ${decimals} decimal places`);
   }
   const paddedFraction = fraction.padEnd(decimals, "0");
-  return BigInt(whole) * 10n ** BigInt(decimals) + BigInt(paddedFraction || "0");
+  const baseUnits = BigInt(whole) * 10n ** BigInt(decimals) + BigInt(paddedFraction || "0");
+  // Every amount reaches the program as a u64. Reject an over-large value here
+  // so the form explains it, rather than letting the instruction builder throw
+  // "unsigned instruction value is out of range" with no field to point at.
+  if (baseUnits > U64_MAX) {
+    throw new Error("Amount is larger than the program can represent");
+  }
+  return baseUnits;
 }
 
 export function formatBaseUnits(
