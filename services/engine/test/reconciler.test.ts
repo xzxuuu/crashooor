@@ -5,6 +5,7 @@ import { ChainReconciler, type ReconcilerRuntime } from "../src/reconciler";
 import { EngineRuntime } from "../src/runtime";
 import { type FinalizationObservation, RoundController } from "../src/state";
 import {
+  bet,
   COMMITMENT,
   finalizationEvidence as evidence,
   NOW_MS,
@@ -37,6 +38,55 @@ function reconciler(
 }
 
 describe("expired chain rounds", () => {
+  test("the reconciler drives an expired chain round into refunds", async () => {
+    // Regression. The observer emits refund steps for an Expired round, but the
+    // reconciler returned awaiting_finalization for any state that was not
+    // Finalized or Completed, so it never reached the expired phase and never
+    // released the engine's locked stake. refundBet refuses unless the round is
+    // already expired, so the engine would have held the stake indefinitely.
+    const runtime = new EngineRuntime({
+      controller: new RoundController({ requireMerkleProof: false, now: () => 1_000 }),
+    });
+    runtime.commitRound({
+      roundId: 4n,
+      seedCommitment: COMMITMENT,
+      merkleRoot: ROOT,
+      merkleDepth: 1,
+      merkleTreeSize: 2n,
+      payoutCapLamports: 30n,
+      expirationDeadlineMs: 2_000,
+      merkleProof: [SIBLING],
+      merkleLeafIndex: 0n,
+    });
+    runtime.applyBet({ roundId: 4n, stakeLamports: 10n, autoCashoutBps: 20_000n });
+    expect((runtime.snapshotData().bankroll as Record<string, string>).locked).toBe("10");
+
+    const expiredView = view({
+      round: round({ state: "Expired" }),
+      bets: [bet({ roundId: 4n, stakeLamports: 10n, maxPayoutLamports: 20n, status: "Pending" })],
+    });
+    const { reconciler: chain } = reconciler(expiredView, null, {
+      runtime: runtime as unknown as ReconcilerRuntime,
+    });
+
+    // One pass expires the round and refunds the pending bet.
+    const first = await chain.reconcile();
+    expect(first.steps).toContain("expired");
+    expect(first.steps).toContain("refunded");
+    expect(runtime.current?.phase).toBe("expired");
+    const after = runtime.snapshotData().bankroll as Record<string, string>;
+    expect(after.locked).toBe("0");
+    expect(after.reserved).toBe("0");
+    expect(runtime.current?.refundedBets).toBe(1n);
+
+    // The chain view still shows the bet as Pending because our snapshot is
+    // static. The engine is ahead of it, and the controller refuses a second
+    // refund, so the reconciler must report and wait rather than throw.
+    const stale = await chain.reconcile();
+    expect(stale.steps).not.toContain("refunded");
+    expect(stale.steps).toContain("awaiting_finalization");
+  });
+
   test("the engine can drive a round to expired and release the stake", () => {
     // Regression: the engine had no public path to the expired phase. The
     // controller could expire and the runtime could refund, but nothing on

@@ -241,5 +241,15 @@ This grants the caller no new authority: the house authority can already drain
 surplus from the vault with `sweep_house`, so it never needed protection from a
 shortened cooldown.
 
+The engine's expired-round path was found to be unreachable and is now covered:
+`ChainReconciler` returned `awaiting_finalization` for any state that was not
+`Finalized` or `Completed`, so it never reached the expired phase, and
+`refundBet` refuses unless the round is already expired. A round the chain
+expired therefore left the engine holding locked stake and reserved payout
+indefinitely, even though the observer emitted refund steps correctly. The
+reconciler now expires the round, refunds one pending bet per pass, and treats a
+refund rejection as the engine being ahead of the chain snapshot rather than an
+error to throw.
+
 Still unexercised against a live cluster: `cancel_withdraw`, and
 `refund_expired_round` with real bets in flight.

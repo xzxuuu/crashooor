@@ -9,6 +9,13 @@ export type ReconcilerRuntime = {
   requestFinalization: (atMs?: number) => EngineRound | null;
   confirmFinalizedFromChain: (observation: FinalizationObservation) => EngineRound;
   settleRound: () => EngineRound | null;
+  /**
+   * Moves the round to expired so refunds become possible. Only reachable once
+   * the chain says the round expired, and the controller still refuses before
+   * the finalization deadline.
+   */
+  expireRound: (atMs?: number) => EngineRound;
+  refundBet: (stakeLamports: bigint, reservedPayoutLamports: bigint) => void;
   current: EngineRound | null;
 };
 
@@ -21,6 +28,8 @@ export type ReconcileStep =
   | "awaiting_evidence"
   | "finalized"
   | "settled"
+  | "expired"
+  | "refunded"
   | "ignored";
 
 export type ReconcileOutcome = {
@@ -109,6 +118,41 @@ export class ChainReconciler {
       this.runtime.startRound(seed, Number(round.bettingEndsAt) * 1000);
       steps.push("started");
       current = this.runtime.current ?? current;
+    }
+
+    // A round the chain expired can never be finalized, so the engine has to
+    // follow it into the expired phase or its locked stake and reserved payout
+    // stay held forever: refundBet refuses unless the phase is already expired,
+    // and nothing below reaches it. Refunds go one bet at a time, each only
+    // after the chain shows that bet still pending.
+    if (round.state === "Expired" && current.phase !== "expired") {
+      try {
+        this.runtime.expireRound(this.now());
+        steps.push("expired");
+        current = this.runtime.current ?? current;
+      } catch {
+        steps.push("awaiting_finalization");
+        return { steps, roundId: round.roundId };
+      }
+    }
+
+    if (current.phase === "expired") {
+      const pending = view.bets.find((bet) => bet.status === "Pending");
+      if (pending === undefined) {
+        if (steps.length === 0) steps.push("ignored");
+        return { steps, roundId: round.roundId };
+      }
+      // The chain view can lag the engine, and the controller refuses a refund
+      // once every bet is terminal. That is the engine being more up to date than
+      // our snapshot, not an error worth throwing on, so report it and wait for
+      // the view to catch up rather than crashing the reconcile loop.
+      try {
+        this.runtime.refundBet(pending.stakeLamports, pending.maxPayoutLamports);
+        steps.push("refunded");
+      } catch {
+        steps.push("awaiting_finalization");
+      }
+      return { steps, roundId: round.roundId };
     }
 
     if (current.phase === "running") {
