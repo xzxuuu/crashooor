@@ -1,4 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import {
+  BPS_DENOMINATOR,
+  CHAIN_DOMAIN,
+  INSTANT_CRASH_BPS,
+  MAX_AUTO_CASHOUT_BPS,
+  MAX_CRASH_BPS,
+  MIN_AUTO_CASHOUT_BPS,
+  OUTCOME_DOMAIN,
+  PAYOUT_CAP_BPS,
+  WITHDRAWAL_COOLDOWN_SECONDS,
+} from "@crashooor/protocol";
 import { type Address, getAddressEncoder } from "@solana/kit";
 import {
   accountDiscriminator,
@@ -29,6 +40,7 @@ import {
   IDL,
   INSTRUCTION_NAMES,
   instructionDiscriminator,
+  PDA_SEEDS,
   PROGRAM_ID,
   TOKEN_PROGRAM_ADDRESS,
 } from "../src";
@@ -239,6 +251,63 @@ describe("canonical chain package", () => {
         .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
         .toLowerCase();
       expect(INSTRUCTION_NAMES).toContain(instruction);
+    }
+  });
+
+  test("client constants agree with the ones the program publishes", () => {
+    // The clients enforce these limits before submitting, so a drift between
+    // the TS constants and the program would let a form accept a value the
+    // chain rejects, or hide a value the chain would accept. The IDL publishes
+    // the program constants, so pin them against that rather than by hand.
+    const programConstants = new Map(IDL.constants.map((entry) => [entry.name, entry.value]));
+    // The typed IDL surface stringifies constant values, so accept either the
+    // raw number/array or its string form rather than assuming one shape.
+    const raw = (name: string): unknown => {
+      const value = programConstants.get(name);
+      if (value === undefined) throw new Error(`the IDL does not publish ${name}`);
+      return value;
+    };
+    const numeric = (name: string): bigint => {
+      const value = raw(name);
+      if (typeof value === "number") return BigInt(value);
+      if (typeof value === "string" && /^[0-9]+$/.test(value)) return BigInt(value);
+      throw new Error(`${name} is not a numeric constant: ${JSON.stringify(value)}`);
+    };
+    const bytes = (name: string): string => {
+      const value = raw(name);
+      if (Array.isArray(value)) {
+        return new TextDecoder().decode(new Uint8Array(value as number[]));
+      }
+      if (typeof value === "string" && /^\[[0-9, ]*\]$/.test(value)) {
+        return new TextDecoder().decode(new Uint8Array(JSON.parse(value) as number[]));
+      }
+      throw new Error(`${name} is not a byte constant: ${JSON.stringify(value)}`);
+    };
+
+    expect(BPS_DENOMINATOR).toBe(numeric("BPS_DENOMINATOR"));
+    expect(INSTANT_CRASH_BPS).toBe(numeric("INSTANT_CRASH_BPS"));
+    expect(MAX_CRASH_BPS).toBe(numeric("MAX_CRASH_BPS"));
+    expect(MIN_AUTO_CASHOUT_BPS).toBe(numeric("MIN_AUTO_CASH_OUT_BPS"));
+    expect(MAX_AUTO_CASHOUT_BPS).toBe(numeric("MAX_AUTO_CASH_OUT_BPS"));
+    expect(PAYOUT_CAP_BPS).toBe(numeric("PAYOUT_CAP_BPS"));
+    expect(BigInt(WITHDRAWAL_COOLDOWN_SECONDS)).toBe(numeric("WITHDRAWAL_COOLDOWN_SECONDS"));
+    expect(new TextDecoder().decode(CHAIN_DOMAIN)).toBe(bytes("CHAIN_DOMAIN"));
+    expect(new TextDecoder().decode(OUTCOME_DOMAIN)).toBe(bytes("OUTCOME_DOMAIN"));
+
+    // The PDA seeds the clients derive from must be the program's. A changed
+    // seed would silently produce a different set of addresses rather than
+    // fail, so compare the table the derivations actually use.
+    const seedTable: Array<[keyof typeof PDA_SEEDS, string]> = [
+      ["houseBankroll", "HOUSE_BANKROLL_SEED"],
+      ["houseBankrollVault", "HOUSE_BANKROLL_VAULT_SEED"],
+      ["hsolMint", "HSOL_MINT_SEED"],
+      ["gameRound", "GAME_ROUND_SEED"],
+      ["userBet", "USER_BET_SEED"],
+      ["withdrawalEscrow", "WITHDRAWAL_ESCROW_SEED"],
+      ["withdrawalRequest", "WITHDRAWAL_REQUEST_SEED"],
+    ];
+    for (const [key, constant] of seedTable) {
+      expect(String(PDA_SEEDS[key])).toBe(bytes(constant));
     }
   });
 
