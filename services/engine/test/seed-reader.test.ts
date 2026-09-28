@@ -16,8 +16,9 @@ import {
   toHex,
 } from "@crashooor/protocol";
 import { SeedFileReader } from "../src";
+import { createSeedCandidateSource } from "../src/observer";
 
-async function createFixture(): Promise<{
+export async function createFixture(): Promise<{
   directory: string;
   seeds: Uint8Array[];
   root: Uint8Array;
@@ -134,5 +135,62 @@ describe("seed file reader", () => {
     await writeFile(manifestPath, JSON.stringify(manifest));
     await expect(SeedFileReader.open(metadataFixture.directory)).rejects.toThrow("identity");
     await rm(metadataFixture.directory, { recursive: true, force: true });
+  });
+
+  test("the production seed source refuses a tampered preimage on disk", async () => {
+    // The engine's real path is createSeedCandidateSource over SeedFileReader,
+    // not readManifestProof, which nothing outside this file calls. readProof
+    // verifies against the root and readCommitment derives from the preimage, so
+    // a tampered seed file must be refused rather than animated as a curve the
+    // house would reject at finalize.
+    const fixture = await createFixture();
+    const honest = await SeedFileReader.open(fixture.directory);
+    const source = (reader: SeedFileReader) =>
+      createSeedCandidateSource({
+        readCommitment: (index) => reader.readCommitment(index),
+        readSeed: (index) => reader.readSeed(index),
+        readProof: (index) => reader.readProof(index),
+        readRoot: async () => new Uint8Array(Buffer.from(reader.manifest.root, "hex")),
+        leafCount: 4n,
+        depth: 2,
+        startIndex: 0n,
+        bettingDurationSeconds: 90n,
+      });
+    const house = { batchInitialized: true, batchNextIndex: 1n, batchEndIndex: 4n };
+    const round = { state: "Betting", seedCommitment: seedCommitment(fixture.seeds[1]) };
+
+    try {
+      // The chain committed to leaf 1 and the file still holds the real seed.
+      const accepted = await source(honest)(house as never, round as never);
+      expect(accepted).not.toBeNull();
+      expect(Buffer.from(accepted?.preimage ?? new Uint8Array())).toEqual(
+        Buffer.from(fixture.seeds[1]),
+      );
+
+      // Now corrupt leaf 1 on disk. The commitment the chain made is unchanged,
+      // so only a real re-derivation can catch it. All seeds live in one
+      // leaves.bin, 32 bytes each, in index order.
+      const leaves = await readFile(join(fixture.directory, "leaves.bin"));
+      const tamperedLeaves = Buffer.from(leaves);
+      new Uint8Array(32).fill(0xab).forEach((byte, i) => {
+        tamperedLeaves[32 * 1 + i] = byte;
+      });
+      await writeFile(join(fixture.directory, "leaves.bin"), tamperedLeaves);
+      // It is caught, by refusing: the merkle proof no longer hashes to the
+      // committed root. A throw rather than a null is the right failure here,
+      // since a corrupt seed directory is an operator problem, not a chain
+      // state to wait out, and a null would look like "no seed available yet".
+      const tampered = await SeedFileReader.open(fixture.directory);
+      try {
+        await expect(source(tampered)(house as never, round as never)).rejects.toThrow(
+          "seed proof does not match manifest root",
+        );
+      } finally {
+        await tampered.close();
+      }
+    } finally {
+      await honest.close();
+      await rm(fixture.directory, { recursive: true, force: true });
+    }
   });
 });
