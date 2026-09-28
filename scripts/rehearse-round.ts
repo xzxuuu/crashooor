@@ -30,21 +30,12 @@ import {
 import { chainLeafHash, merkleNode, seedCommitment } from "@crashooor/protocol";
 import {
   address,
-  appendTransactionMessageInstructions,
-  compileTransaction,
   createKeyPairSignerFromBytes,
   createSolanaRpc,
-  createTransactionMessage,
   fetchEncodedAccount,
-  getSignatureFromTransaction,
   type Instruction,
   type KeyPairSigner,
-  pipe,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionWithSigners,
 } from "@solana/kit";
-import { getTransferSolInstruction } from "@solana-program/system";
 import { createKitRpcAdapter } from "../services/relayer/src/rpc";
 import { KitTransactionExecutor } from "../services/relayer/src/submitter";
 
@@ -69,9 +60,8 @@ export type RehearsalResult = {
 type Options = {
   rpcUrl: string;
   authorityPath: string;
-  playerPath: string;
+  playerPath?: string;
   label: string;
-  fundPlayerLamports?: bigint;
 };
 
 function report(steps: { label: string; detail: string }[], label: string, detail: unknown): void {
@@ -90,9 +80,15 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   const authority = await createKeyPairSignerFromBytes(
     new Uint8Array(JSON.parse(readFileSync(options.authorityPath, "utf8")) as number[]),
   );
-  const player = await createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(options.playerPath, "utf8")) as number[]),
-  );
+  const player =
+    options.playerPath === undefined
+      ? authority
+      : await createKeyPairSignerFromBytes(
+          new Uint8Array(JSON.parse(readFileSync(options.playerPath, "utf8")) as number[]),
+        );
+  if (options.playerPath === undefined) {
+    report(steps, "player", "no player keypair supplied, the authority places the bet");
+  }
   const payer = { address: authority.address, signer: authority };
   const playerPayer = { address: player.address, signer: player };
 
@@ -104,24 +100,36 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
     signers: KeyPairSigner[] = [authority],
     label = "instruction",
   ): Promise<string> => {
-    const built = await executor.buildAndSign({
-      instructions,
-      feePayer: signers[0],
-      signers,
-    });
-    try {
-      await port.sendTransaction(built.transaction, {
-        encoding: "base64",
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
-        maxRetries: 2,
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const built = await executor.buildAndSign({
+        instructions,
+        feePayer: signers[0],
+        signers,
       });
-    } catch (error) {
-      throw new Error(
-        `${label} was rejected: ${error instanceof Error ? error.message : "unknown"}`,
-      );
+      try {
+        await port.sendTransaction(built.transaction, {
+          encoding: "base64",
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+          maxRetries: 0,
+        });
+      } catch (error) {
+        throw new Error(
+          `${label} was rejected: ${error instanceof Error ? error.message : "unknown"}`,
+        );
+      }
+      for (let probe = 0; probe < 12; probe += 1) {
+        await Bun.sleep(500);
+        const [status] = await port.getSignatureStatuses([built.signature], true);
+        if (status === null) continue;
+        if (status.err) {
+          throw new Error(`${label} failed on chain: ${Bun.inspect(status.err)}`);
+        }
+        return built.signature;
+      }
+      report(steps, "retry", `${label} was not seen after 6s, resubmitting`);
     }
-    return built.signature;
+    throw new Error(`${label} was never included after three attempts`);
   };
 
   const settle = async (
@@ -130,13 +138,11 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   ): Promise<void> => {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       if (await check()) return;
-      await Bun.sleep(400);
+      await Bun.sleep(500);
     }
     throw new Error(`${label} was not observed on chain`);
   };
 
-  const _accountAt = async (target: string) =>
-    (await rpc.getAccountInfo(address(target)).send()).value;
   const balanceOf = async (target: string): Promise<bigint> => {
     const account = await fetchEncodedAccount(rpc, address(target), { commitment: "confirmed" });
     return account.exists ? account.lamports : 0n;
@@ -165,24 +171,6 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
     throw new Error(
       `the authority holds ${sol(balance)} SOL, below the ${sol(MIN_AUTHORITY_LAMPORTS)} SOL floor`,
     );
-  }
-  const playerFunded = await balanceOf(player.address);
-  if (options.fundPlayerLamports !== undefined && playerFunded < PLAYER_FLOOR_LAMPORTS) {
-    const signature = await send(
-      [
-        getTransferSolInstruction({
-          source: authority,
-          destination: address(player.address),
-          amount: options.fundPlayerLamports,
-        }),
-      ],
-      [authority],
-      "fund_player",
-    );
-    report(steps, "fund_player", { lamports: String(options.fundPlayerLamports), signature });
-    await settle("fund_player", async () => {
-      return (await balanceOf(player.address)) >= PLAYER_FLOOR_LAMPORTS;
-    });
   }
   const playerBalance = await balanceOf(player.address);
   if (playerBalance < PLAYER_FLOOR_LAMPORTS) {
@@ -272,6 +260,26 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   }
 
   const roundId = house.nextRoundId;
+  const playerHsol = (await deriveAssociatedTokenAddress(player.address, mintPda))[0];
+  const deposit = await send(
+    [
+      buildDeposit({
+        depositor: player,
+        recipient: playerHsol,
+        house: housePda,
+        vault: vaultPda,
+        hsol_mint: mintPda,
+        amount: DEPOSIT_LAMPORTS,
+      }),
+    ],
+    [player],
+    "deposit",
+  );
+  await settle("deposit", async () => {
+    return exists(playerHsol);
+  });
+  report(steps, "deposit", { lamports: String(DEPOSIT_LAMPORTS), signature: deposit });
+
   const [roundPda] = await deriveGameRound(roundId);
   const proof = [sibling, ...Array.from({ length: 23 }, () => new Uint8Array(32))];
   const commitment = seed;
@@ -301,26 +309,6 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   if (opened?.state !== "Betting") {
     throw new Error(`round ${roundId} did not open for betting`);
   }
-
-  const playerHsol = (await deriveAssociatedTokenAddress(player.address, mintPda))[0];
-  const deposit = await send(
-    [
-      buildDeposit({
-        depositor: player,
-        recipient: playerHsol,
-        house: housePda,
-        vault: vaultPda,
-        hsol_mint: mintPda,
-        amount: DEPOSIT_LAMPORTS,
-      }),
-    ],
-    [player],
-    "deposit",
-  );
-  await settle("deposit", async () => {
-    return exists(playerHsol);
-  });
-  report(steps, "deposit", { lamports: String(DEPOSIT_LAMPORTS), signature: deposit });
 
   const [betPda] = await deriveUserBet(roundId, player.address);
   const bet = await send(
@@ -451,61 +439,20 @@ async function chainUnixSeconds(rpc: ReturnType<typeof createSolanaRpc>): Promis
   return Number(time ?? 0);
 }
 
-export async function fundPlayer(options: {
-  rpcUrl: string;
-  authorityPath: string;
-  playerPath: string;
-  amount: bigint;
-}): Promise<string> {
-  const authority = await createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(options.authorityPath, "utf8")) as number[]),
-  );
-  const player = await createKeyPairSignerFromBytes(
-    new Uint8Array(JSON.parse(readFileSync(options.playerPath, "utf8")) as number[]),
-  );
-  const signature = await signAndSend(
-    options.rpcUrl,
-    [getTransferSolInstruction({ source: authority, destination: player, amount: options.amount })],
-    [authority],
-  );
-  return signature;
-}
-
-async function signAndSend(
-  rpcUrl: string,
-  instructions: Instruction[],
-  signers: KeyPairSigner[],
-): Promise<string> {
-  const rpc = createSolanaRpc(rpcUrl as `http://${string}`);
-  const { value: blockhash } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
-  const message = pipe(
-    createTransactionMessage({ version: 0 }),
-    (value) => setTransactionMessageFeePayerSigner(signers[0], value),
-    (value) => setTransactionMessageLifetimeUsingBlockhash(blockhash, value),
-    (value) => appendTransactionMessageInstructions(instructions, value),
-  );
-  const signed = await signTransactionWithSigners(signers, compileTransaction(message));
-  return getSignatureFromTransaction(signed);
-}
-
 if (import.meta.main) {
   const rpcUrl = process.env.REHEARSAL_RPC_URL ?? DEFAULT_RPC;
   const authorityPath = process.env.REHEARSAL_AUTHORITY_KEYPAIR ?? process.env.LOCAL_KEYPAIR ?? "";
-  const playerPath = process.env.REHEARSAL_PLAYER_KEYPAIR ?? process.env.LOCAL_PLAYER_KEYPAIR ?? "";
-  if (!authorityPath || !playerPath) {
-    console.error("REHEARSAL_AUTHORITY_KEYPAIR and REHEARSAL_PLAYER_KEYPAIR are required");
+  if (!authorityPath) {
+    console.error("REHEARSAL_AUTHORITY_KEYPAIR is required");
     process.exit(2);
   }
+  const playerPath = process.env.REHEARSAL_PLAYER_KEYPAIR ?? process.env.LOCAL_PLAYER_KEYPAIR;
   try {
     const result = await rehearse({
       rpcUrl,
       authorityPath,
       playerPath,
       label: process.env.REHEARSAL_LABEL ?? "devnet",
-      fundPlayerLamports:
-        process.env.REHEARSAL_FUND_PLAYER_LAMPORTS === undefined
-          ? undefined
-          : BigInt(process.env.REHEARSAL_FUND_PLAYER_LAMPORTS),
     });
     console.log(
       `rehearsal:passed ${result.programId} round ${result.roundId} in ${result.steps.length} steps`,

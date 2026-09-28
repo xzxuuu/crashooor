@@ -154,11 +154,15 @@ export async function deployProgram(options: DeployOptions): Promise<{
 
   const expectedDataLength = (await stat(options.programPath)).size;
 
+  // Large programs must go through the RPC path. The default TPU path fragments
+  // a 546 KB write and can fail with "Data writes to account failed: Max retries
+  // exceeded" under load.
   const upload = await run("solana", [
     "program",
     "deploy",
     "--url",
     options.url,
+    "--use-rpc",
     "--keypair",
     options.keypairPath,
     ...(options.feePayerPath ? ["--fee-payer", options.feePayerPath] : []),

@@ -113,7 +113,9 @@ describe("program deployment", () => {
     expect(result.dataLength).toBe(546000);
     expect(result.authority).toBe(address);
     expect(result.bufferClosed).toBe(true);
-    expect(calls.some((call) => call.includes("program") && call.includes("deploy"))).toBe(true);
+    const deployCall = calls.find((call) => call.includes("deploy"));
+    expect(deployCall).toBeDefined();
+    expect(deployCall).toContain("--use-rpc");
     expect(verified).toEqual([[address, 546000]]);
   });
 

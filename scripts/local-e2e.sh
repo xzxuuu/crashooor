@@ -80,9 +80,6 @@ fi
 key="$work/fee.json"
 solana-keygen new --no-bip39-passphrase --silent -o "$key"
 pubkey="$(solana-keygen pubkey "$key")"
-rehearsal_key="$work/rehearsal-player.json"
-solana-keygen new --no-bip39-passphrase --silent -o "$rehearsal_key"
-rehearsal_pubkey="$(solana-keygen pubkey "$rehearsal_key")"
 funded_account() {
   python3 - "$1" "$2" <<'PYTHON'
 import json, sys
@@ -105,7 +102,6 @@ PYTHON
 }
 
 funded_account "$work/funded.json" "$pubkey"
-funded_account "$work/rehearsal-funded.json" "$rehearsal_pubkey"
 
 port_is_serving() {
   python3 -c 'import socket,sys
@@ -142,7 +138,6 @@ start_validator() {
   solana-test-validator --reset --quiet --ledger "$work/ledger" --rpc-port "$PORT" \
     --gossip-port "$GOSSIP_PORT" --faucet-port "$FAUCET_PORT" --dynamic-port-range "$DYNAMIC_PORTS" \
     --account "$pubkey" "$work/funded.json" \
-    --account "$rehearsal_pubkey" "$work/rehearsal-funded.json" \
     --bpf-program "$PROGRAM_ID" "$PROGRAM_SO" >"$work/validator.log" 2>&1 &
   validator_pid=$!
 }
@@ -182,9 +177,40 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [ "$funded" = true ] || fail_with_log "smoke:local: the genesis funded account $pubkey is empty"
+
+# A fresh validator serves accounts before it starts producing blocks, and a
+# transaction built against a not-yet-final blockhash is silently dropped. Wait
+# for the slot to actually advance before anything is submitted.
+slots_advancing=false
+for _ in $(seq 1 120); do
+  first="$(solana --url "http://127.0.0.1:$PORT" slot 2>/dev/null || echo 0)"
+  sleep 1
+  second="$(solana --url "http://127.0.0.1:$PORT" slot 2>/dev/null || echo 0)"
+  if [ "$second" -gt "$first" ] && [ "$second" -gt 0 ]; then
+    slots_advancing=true
+    break
+  fi
+done
+[ "$slots_advancing" = true ] || fail_with_log "smoke:local: the validator never produced a block"
 echo "smoke:local: validator ready on port $PORT, $pubkey funded with $balance SOL"
 
 cd "$PROJECT_ROOT"
+if [ "${SMOKE_PHASE:-all}" = "rehearsal" ]; then
+  set +e
+  REHEARSAL_RPC_URL="http://127.0.0.1:$PORT" \
+    REHEARSAL_AUTHORITY_KEYPAIR="$key" \
+    REHEARSAL_LABEL=local \
+    bun scripts/rehearse-round.ts
+  rehearsal_status="$?"
+  set -e
+  cleanup
+  if [ "$rehearsal_status" -ne 0 ]; then
+    echo "smoke:local: the rehearsal phase failed" >&2
+    exit "$rehearsal_status"
+  fi
+  exit 0
+fi
+
 LOCAL_RPC_URL="http://127.0.0.1:$PORT" LOCAL_KEYPAIR="$key" bun scripts/local-smoke.ts &
 smoke_pid=$!
 while kill -0 "$smoke_pid" 2>/dev/null; do
