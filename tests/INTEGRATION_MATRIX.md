@@ -163,9 +163,22 @@ Controlled A/B on a padded no-op program, same artifact, same day:
 
 So the artifact deploys at full size. No dependency trimming is required, and the
 planned `anchor-spl` removal (to drop Token-2022) is unnecessary. What is worth
-keeping: `opt-level = "s"` is larger than `"z"` (567,192 vs 546,000 bytes), and
-with `lto = "fat"` a dependency that is never called costs zero bytes, so
-dependency lists are not a size lever on their own.
+keeping: `opt-level = "s"` is larger than `"z"` (567,192 vs 546,000 bytes at the
+time), and with `lto = "fat"` a dependency that is never called costs zero bytes,
+so dependency lists are not a size lever on their own.
+
+A later finding: the artifact shrank to 458,088 bytes purely from pinning
+`cargo-build-sbf` to platform-tools v1.57. The default v1.52 toolchain (rustc
+1.89) cannot parse edition2024 manifests, and `anchor-syn` pulls
+`sha2 0.11 -> digest 0.11 -> block-buffer 0.12.1`, which requires it, so the
+default toolchain could not resolve the dependency tree at all. Building with a
+working toolchain produced a smaller binary. The planned `anchor-spl` removal to
+shed Token-2022 was therefore never needed and was correctly abandoned.
+
+The practical lesson: the artifact being tested is only the artifact being
+deployed if the toolchain matches. Fixing a build flag silently changed the
+output, so the deployed program and the local artifact differed for a while
+before anyone noticed.
 
 `scripts/deploy-program.ts` had a comment asserting the opposite ("Large programs
 must go through the RPC path"). It was wrong and it was the bug. There is now a

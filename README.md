@@ -72,8 +72,8 @@ bun run smoke:local    # 7-round lifecycle + relayer deposit/withdraw against a 
 Three tiers of coverage:
 
 - **In process** (`tests/program-in-process.test.ts`): the exact bytes that get
-  deployed, executed in a LiteSVM with the real system programs. Covers all 15
-  instructions, Merkle rejection, betting windows, payout reservation and
+  deployed, executed in a LiteSVM with the real system programs. Covers every
+  instruction, Merkle rejection, betting windows, payout reservation and
   release, the 1% cap, expiry refunds, the 24h withdrawal cooldown, and a
   cross-check that the release artifact agrees with the reference outcome
   implementation.
@@ -85,6 +85,15 @@ Three tiers of coverage:
   the handshake, a full round, and a reconnect.
 
 ## Deployment
+
+Live on devnet at `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, upgrade
+authority that same program keypair, so the program can be upgraded and its rent
+reclaimed. A full round has been rehearsed there, with both settle outcomes
+observed (round 2 lost, rounds 3 and 4 paid out). See `scripts/rehearse-round.ts`.
+
+Account layout is a permanent on-chain commitment: a struct that grows breaks
+deserialization of every instance already deployed, so new persistent state
+belongs in a new account rather than in an existing one.
 
 The program is deployed with a separate fee payer. **Never send lamports to a
 program address**: a program account that has ever held a balance can never be
@@ -99,10 +108,19 @@ bun run deploy:program
 ```
 
 The deploy peaks at roughly twice the program size, because the upload buffer and
-the program data account hold rent at the same time. For the current 546 KB
-artifact that is **7.602 SOL** (3.801 for each), and only the program data
-account's rent stays locked: the buffer is closed when the deploy lands. Measured
-on a local validator, a successful deploy moved a 20 SOL wallet to 16.19 SOL.
+the program data account hold rent at the same time. For the current 458,088 byte
+artifact that is about **6.2 SOL** (3.1 for each), and only the program data
+account's rent stays locked: the buffer is closed when the deploy lands. Only the
+program data account's rent is recoverable, and only by closing the program.
+
+Rent is `bytes x 13920` lamports, so a failed attempt is not a rounding error:
+
+| Artifact | Peak |
+|---|---|
+| 458,088 B | ~6.2 SOL |
+| 546,000 B | 7.6 SOL |
+| 400,000 B | 5.6 SOL |
+| 300,000 B | 4.2 SOL |
 
 `bun run check:deploy` refuses to deploy unless the artifact matches the declared
 program id, the packaged IDL matches a fresh build, the keypair controls the
@@ -111,8 +129,14 @@ a program address that already holds a non-program account, refuses to upload
 when the fee payer cannot cover the peak, and verifies the deployment over RPC
 afterwards, reporting the live program data size and the upgrade authority.
 
-Large programs should be uploaded with `--use-rpc`; the default TPU path
-fragments a 546 KB write and can fail with `Max retries exceeded`.
+**Do not pass `--use-rpc`.** It routes every program write transaction to the
+configured RPC endpoint instead of straight to validator TPUs. A ~460 KB artifact
+is several hundred write transactions, and pushing them through the rate limited
+public devnet RPC exhausts the client's confirmation retry budget and reports
+`Data writes to account failed: Max retries exceeded`. That error is client side
+and misleading: it reads like an on-chain size limit, and a padded no-op program
+of the same size deploys cleanly on the default TPU/QUIC path. There is a
+regression test asserting `--use-rpc` stays out of the command.
 
 ## Key management
 
