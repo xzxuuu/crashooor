@@ -41,7 +41,7 @@ import { KitTransactionExecutor } from "../services/relayer/src/submitter";
 
 const DEFAULT_RPC = "https://api.devnet.solana.com";
 
-const BETTING_SECONDS = 3n;
+const BETTING_SECONDS = 90n;
 const MIN_ROUND_SECONDS = 3n;
 const FINALIZATION_TIMEOUT_SECONDS = 120n;
 const MIN_AUTHORITY_LAMPORTS = 500_000_000n;
@@ -114,8 +114,11 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
           maxRetries: 0,
         });
       } catch (error) {
+        const logs = (error as { cause?: { logs?: string[] } })?.cause?.logs;
         throw new Error(
-          `${label} was rejected: ${error instanceof Error ? error.message : "unknown"}`,
+          `${label} was rejected: ${error instanceof Error ? error.message : "unknown"}${
+            Array.isArray(logs) && logs.length > 0 ? ` | logs: ${logs.join(" ; ")}` : ""
+          }`,
         );
       }
       for (let probe = 0; probe < 12; probe += 1) {
@@ -252,12 +255,20 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
     });
     house = (await readAccount(housePda)) as DecodedHouseBankroll;
   }
+  // Continue the batch where the previous rehearsal left off. The root is
+  // merkleNode(leafA, leafB) at depth 1, so index 0 is proved against leafB and
+  // index 1 against leafA, with the same proof shape.
   const leafIndex = house.batchNextIndex;
-  if (leafIndex !== 0n) {
+  if (leafIndex >= house.batchEndIndex) {
     throw new Error(
-      `the seed batch cursor is at ${leafIndex}; the rehearsal only proves the first leaf of a fresh batch`,
+      `the seed batch is exhausted (cursor ${leafIndex}, end ${house.batchEndIndex}); a new batch must be committed before rehearsing again`,
     );
   }
+  const useSecond = leafIndex % 2n === 1n;
+  const commitment = new Uint8Array(32).fill(useSecond ? 0xa5 : 0x5a);
+  const leafSibling = chainLeafHash(
+    seedCommitment(new Uint8Array(32).fill(useSecond ? 0x5a : 0xa5)),
+  );
 
   const roundId = house.nextRoundId;
   const playerHsol = (await deriveAssociatedTokenAddress(player.address, mintPda))[0];
@@ -281,8 +292,7 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   report(steps, "deposit", { lamports: String(DEPOSIT_LAMPORTS), signature: deposit });
 
   const [roundPda] = await deriveGameRound(roundId);
-  const proof = [sibling, ...Array.from({ length: 23 }, () => new Uint8Array(32))];
-  const commitment = seed;
+  const proof = [leafSibling, ...Array.from({ length: 23 }, () => new Uint8Array(32))];
   const commit = await send(
     [
       buildCommitGameRound({
