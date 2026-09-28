@@ -135,3 +135,23 @@ DEPLOY_URL=devnet \
 ```
 
 `deploy:program` re-derives the address from the keypair, refuses to proceed when the program address already holds a non program account, refuses to upload when the fee wallet cannot cover the peak rent, uploads, and verifies the program is visible on the cluster before reporting success.
+
+
+## Devnet program size limit (measured 2026-09-28)
+
+Not a guess. A throwaway no-op Anchor program (64,120 bytes) deploys to devnet
+cleanly. The same program padded to 547,672 bytes fails with the exact error our
+real deploy produced:
+
+```
+Data writes to account failed: Custom error: Max retries exceeded
+```
+
+The release artifact is 546,000 bytes, just under the failing probe, and a bare
+Anchor program with one no-op instruction is 64,120 bytes. So roughly 482 KB of
+our binary is our own code and its dependencies, and the failure is a devnet
+upload size ceiling, not a defect in this program.
+
+Reducing `opt-level` to `"s"` makes the artifact *larger* (567,192 bytes), so
+`"z"` is already the right choice. Further reduction has to come from dropping
+dependencies, primarily `anchor-spl`.
