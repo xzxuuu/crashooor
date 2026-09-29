@@ -88,24 +88,43 @@ Three tiers of coverage:
 
 Live on devnet at `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, upgrade
 authority that same program keypair, so the program can be upgraded and its rent
-reclaimed. A full round has been rehearsed there, with both settle outcomes
+reclaimed. The running build is the 458,088 byte artifact, verified by comparing
+the deployed program's leading bytes against the local `.so` rather than by its
+length: the program data account is allocated once and does not shrink, so it
+still reports the previous 546,000 byte size. A full round has been rehearsed there, with both settle outcomes
 observed (round 2 lost, rounds 3 and 4 paid out). See `scripts/rehearse-round.ts`.
 
-### The client is ahead of the deployed program
+Two more rehearsals cover the paths a single round does not reach. All three are
+run by hand against devnet, because each one moves real SOL and the ops one waits
+out the house's own finalization timeout.
 
-The live devnet program is the older build, whose `request_withdraw` takes a
-single `amount` argument. The client in this repo sends `amount` **and**
-`cooldown_seconds`, which the deployed program does not accept. Until the upgrade
-lands, a withdrawal attempted against devnet will fail on the extra argument.
+| Script | What it proves |
+|---|---|
+| `scripts/rehearse-round.ts` | a full round, both settle outcomes |
+| `scripts/rehearse-withdrawal.ts` | the cooldown floor, the lock before the unlock, `withdraw` after it, and `cancel` |
+| `scripts/rehearse-ops.ts` | an abandoned round expiring on its deadline with its bet refunded and the house released |
 
-This is deliberate: the shorter cooldown is needed to rehearse the withdrawal path
-without waiting 24 hours, and it cannot be added without changing the instruction.
-The account layouts are unchanged, so the upgrade is safe to roll out and the
-existing house state deserializes across it. It is also the one piece of state
-where client and chain are knowingly out of step, so it is recorded here rather
-than discovered later. Every other client/server component is compatible with both
-builds, because the callers pass no cooldown and the builder fills in the
-program's own 86,400 default.
+```bash
+KEY=runtime/ops-fee-keypair.json
+RPC=https://api.devnet.solana.com
+
+REHEARSAL_AUTHORITY_KEYPAIR=$KEY REHEARSAL_RPC_URL=$RPC bun run smoke:withdrawal-rehearsal
+REHEARSAL_AUTHORITY_KEYPAIR=$KEY REHEARSAL_RPC_URL=$RPC bun run smoke:ops-rehearsal
+```
+
+The withdrawal path passed against the upgraded program on devnet in 12 steps.
+The ops path passed in 24 steps on round 11: a sweep during a live round was
+refused and the vault did not move, the round expired on its own deadline, expire
+was accepted twice without changing anything, the stranded bet was refunded, and
+the house was left with no active round and nothing locked.
+
+One property from that run is worth stating, because it is not obvious from the
+code: **the house's betting headroom is its surplus over the hSOL supply, not its
+vault.** `place_bet` requires `vault + stake` to cover `supply + reserved +
+max_payout`, and at 20000 bps the payout is twice the stake, so the largest stake
+the live house accepts is about half its surplus. Against the 15.3 SOL devnet
+vault that is roughly 0.000025 SOL, a real limit on the house rather than an
+artefact of the rehearsal.
 
 Account layout is a permanent on-chain commitment: a struct that grows breaks
 deserialization of every instance already deployed, so new persistent state
