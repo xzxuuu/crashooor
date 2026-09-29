@@ -308,10 +308,17 @@ export async function verifyDeployedProgram(
   if (!dataAccount.exists) {
     throw new DeployError("verify", `the program data account ${dataAddress} is not visible yet`);
   }
-  if (dataAccount.data.byteLength < expectedDataLength) {
+  // A ProgramData account is a 45 byte header followed by the code: enum u32,
+  // last deployed slot u64, an Option tag for the authority, then the ELF. The
+  // account is allocated once and never shrinks, so after a shrinking upgrade it
+  // is still larger than the new artifact and a "did it fit" check passes even
+  // if the loader never replaced the code. Compare the live code length and
+  // reject a mismatch in either direction.
+  const liveCodeLength = dataAccount.data.byteLength - PROGRAM_DATA_OVERHEAD_BYTES;
+  if (liveCodeLength !== expectedDataLength) {
     throw new DeployError(
       "verify",
-      `the program data account holds ${dataAccount.data.byteLength} bytes, less than the ${expectedDataLength} byte artifact`,
+      `the live code is ${liveCodeLength} bytes but the artifact is ${expectedDataLength}. The account is ${dataAccount.data.byteLength} bytes, which a shrinking upgrade does not shrink, so this means the deployed program is not the artifact that was just uploaded.`,
     );
   }
   // The upgrade authority lives in the loader's ProgramData header. Its exact

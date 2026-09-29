@@ -183,6 +183,20 @@ identified:
 | upgrade to 58,848 B | reported success, slot advanced |
 | read the ProgramData account | 605,013 bytes, code region holds the **new** 0xCD build |
 
+The ProgramData header was read from the live account rather than assumed. It is
+**45 bytes**: a 4 byte enum, an 8 byte last deployed slot, a 1 byte Option tag for
+the authority, and 32 bytes of authority. The ELF therefore starts at offset 45,
+and 605,013 - 45 = 604,968, matching the `Data Length` the CLI printed. An earlier
+version of this file described a 77 byte header; that was wrong, and the code
+region it implied did not reconcile with the reported size.
+
+Offset 4 also holds the deploy slot, which the loader advanced from the fresh
+deploy to the upgrade, independently confirming the upgrade landed.
+
+A 45 byte header is also what `PROGRAM_DATA_OVERHEAD_BYTES` in the deploy script
+already used for the rent estimate, so the rent arithmetic was correct even though
+the description of the layout here was not.
+
 So the account keeps its original allocation and its original rent, and the
 loader writes the smaller code over the old. It does not need a bigger account and
 it does not need new program data rent. `Data Length` staying at the old value is

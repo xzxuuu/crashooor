@@ -9,7 +9,10 @@ import {
   estimateDeployRent,
   readDeployedProgramLength,
   readProgramKeypair,
+  verifyDeployedProgram,
 } from "../scripts/deploy-program";
+
+const PROGRAM_ID = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd";
 
 async function keypairFile(): Promise<{ path: string; address: string }> {
   const directory = await mkdtemp(join(tmpdir(), "deploy-keypair-"));
@@ -68,6 +71,38 @@ describe("program deployment", () => {
     expect(upgrade.peakLamports).toBeLessThan(fresh.peakLamports);
     // The account still ends up needing exemption for the new code size.
     expect(upgrade.programDataExemptLamports).toBe((128 + size + 45) * (3480 * 2));
+  });
+
+  test("rejects a deploy where the live code is not the uploaded artifact", async () => {
+    // A ProgramData account never shrinks, so after a shrinking upgrade it is
+    // larger than the new artifact. A "did it fit" check passes in that case even
+    // if the loader silently kept the old build, which is what happened locally:
+    // the upgrade reported success and Data Length never changed.
+    const originalFetch = globalThis.fetch;
+    // The ProgramData account still holds the old, larger build, 45 header
+    // bytes plus 546,000 of stale code. Serve by call order: the program
+    // account first, then the ProgramData account.
+    let call = 0;
+    globalThis.fetch = (async () => {
+      call += 1;
+      const size = call === 1 ? 36 : 546_045;
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            value: { executable: true, data: [Buffer.alloc(size).toString("base64"), "base64"] },
+          },
+        }),
+      ) as unknown as typeof globalThis.fetch;
+    }) as unknown as typeof globalThis.fetch;
+    try {
+      await expect(
+        verifyDeployedProgram("https://api.devnet.solana.com", PROGRAM_ID, 458_088),
+      ).rejects.toThrow("the live code is 546000 bytes but the artifact is 458088");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test("a failed upload tells the operator how to reclaim the buffer", async () => {
