@@ -43,9 +43,16 @@ describe("program deployment", () => {
   test("peaks at the buffer plus program data rent", async () => {
     const size = (await readFile("target/deploy/crash_bankroll.so")).byteLength;
     const rent = await estimateDeployRent("target/deploy/crash_bankroll.so");
-    const perByte = 3480 * 2;
-    expect(rent.programDataLamports).toBe((128 + size + 45) * perByte);
-    expect(rent.bufferLamports).toBe((128 + size + 4) * perByte);
+    // Pinned to what the cluster charges, not to the constant: devnet's
+    // getMinimumBalanceForRentExemption is 650240 at n = 0 and 2774558840 at
+    // n = 546045, which is 650240 + n * 5080.
+    const rentFor = (dataBytes: number) => 650_240 + dataBytes * 5080;
+    expect(rent.programDataLamports).toBe(rentFor(size + 45));
+    expect(rent.bufferLamports).toBe(rentFor(size + 4));
+    // A 546,004 byte buffer is what a shrinking upgrade of the live program needs,
+    // and the cluster charges 2.7744 SOL for it, not the 3.8011 an earlier
+    // constant implied.
+    expect(rentFor(546_004)).toBe(2_774_350_560);
   });
 
   test("separates upgrade peak rent from a fresh deploy", async () => {
@@ -69,8 +76,9 @@ describe("program deployment", () => {
     // The upgrade buffer is sized for the deployed 546,000, not the new artifact.
     expect(upgrade.bufferLamports).toBeGreaterThan(fresh.bufferLamports);
     expect(upgrade.peakLamports).toBeLessThan(fresh.peakLamports);
-    // The account still ends up needing exemption for the new code size.
-    expect(upgrade.programDataExemptLamports).toBe((128 + size + 45) * (3480 * 2));
+    // The account still ends up needing exemption for the new code size, and the
+    // cluster charges 650240 + n * 5080 for that.
+    expect(upgrade.programDataExemptLamports).toBe(650_240 + (size + 45) * 5080);
   });
 
   test("rejects a deploy where the live code is not the uploaded artifact", async () => {

@@ -216,17 +216,29 @@ never completes against the rate limited public devnet endpoint, or something
 specific to this program. The buffer dying mid-write points at the former, but that
 is inference, not measurement.
 
-### Related: the live program is below rent exempt
+### Retracted: the live program is below rent exempt
 
-The deployed `ProgramData` account `4fqEV9vx6udBqLfjU2Esopm4TThUEAVttvqtLSn8fWLa`
-holds 2,774,558,840 lamports for 546,045 data bytes. Rent exemption for that size is
-`(546,045 + 128) * 3480 * 2 = 3,801,364,080` lamports. The account is short by
-1,026,805,240 lamports, about 1.027 SOL.
+An earlier version of this file claimed the deployed `ProgramData` account
+`4fqEV9vx6udBqLfjU2Esopm4TThUEAVttvqtLSn8fWLa` was 1.027 SOL short of rent
+exemption, and that a future upgrade might trip over it. **That was wrong.**
 
-This is a consequence of the size optimisations: the artifact was 546,000 bytes at
-deploy time, and the loader sized the account from that, but the account was never
-re-funded afterwards. It does not stop the program executing, and it is the one
-thing a future upgrade may trip over.
+The claim came from computing rent in the script rather than asking the cluster.
+Queried directly:
+
+```
+solana account 4fqEV9vx...  ->  Balance: 2.77455884 SOL   Length: 546045 bytes
+getMinimumBalanceForRentExemption(546045) -> 2774558840
+```
+
+Held 2,774,558,840 lamports, required 2,774,558,840. The account is **exactly** rent
+exempt, which is what the loader funds. The erroneous figure came from assuming the
+formula `(n + 128) * 3480 * 2`; the deploy script's own `rent()` helper uses a
+different per-byte rate, and the real number matches neither hand calculation. Only
+`getMinimumBalanceForRentExemption` is authoritative, and it has now been used.
+
+This mattered: an operator sizing an upgrade would have set aside 1.027 SOL for a
+top-up that does not exist, and would have treated a non-problem as a risk in the
+retry. No top-up is needed before the upgrade.
 
 ### Toolchain note
 

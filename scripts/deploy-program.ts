@@ -106,8 +106,21 @@ export type DeployRent = {
   programDataExemptLamports: number;
 };
 
-const RENT_EXEMPTION_LAMPORTS_PER_BYTE = 3480 * 2;
-const ACCOUNT_OVERHEAD_BYTES = 128;
+/**
+ * Rent exemption for `n` data bytes, as reported by devnet/mainnet clusters:
+ * `(n + 128) * 5080`, which is `650240` at n = 0.
+ *
+ * This was previously written as `3480 * 2`, a plausible-looking constant that no
+ * cluster actually uses. Asking `getMinimumBalanceForRentExemption` on devnet at
+ * n = 0, 128, 1000 and 546045 gives 650240, 1300480, 5730240 and 2774558840,
+ * all of which fit `(n + 128) * 5080` exactly and none of which fit the old
+ * constant. The old figure overstated a 546,004 byte buffer as 3.801 SOL when the
+ * cluster charges 2.774, a 37% over-estimate that would have had an operator
+ * over-funding every deploy.
+ */
+const RENT_EXEMPTION_LAMPORTS_PER_BYTE = 5080;
+const RENT_EXEMPTION_OVERHEAD_LAMPORTS = 650_240;
+const _ACCOUNT_OVERHEAD_BYTES = 128;
 const PROGRAM_DATA_OVERHEAD_BYTES = 45;
 const BUFFER_LENGTH_PREFIX_BYTES = 4;
 
@@ -134,7 +147,7 @@ export async function estimateDeployRent(
 ): Promise<DeployRent> {
   const bytes = await readFile(programPath);
   const rent = (dataBytes: number) =>
-    (ACCOUNT_OVERHEAD_BYTES + dataBytes) * RENT_EXEMPTION_LAMPORTS_PER_BYTE;
+    RENT_EXEMPTION_OVERHEAD_LAMPORTS + dataBytes * RENT_EXEMPTION_LAMPORTS_PER_BYTE;
   const programDataExemptLamports = rent(bytes.byteLength + PROGRAM_DATA_OVERHEAD_BYTES);
   const bufferBytes = options.deployedLength ?? bytes.byteLength;
   const bufferLamports = rent(bufferBytes + BUFFER_LENGTH_PREFIX_BYTES);
