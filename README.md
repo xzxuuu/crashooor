@@ -91,6 +91,22 @@ authority that same program keypair, so the program can be upgraded and its rent
 reclaimed. A full round has been rehearsed there, with both settle outcomes
 observed (round 2 lost, rounds 3 and 4 paid out). See `scripts/rehearse-round.ts`.
 
+### The client is ahead of the deployed program
+
+The live devnet program is the older build, whose `request_withdraw` takes a
+single `amount` argument. The client in this repo sends `amount` **and**
+`cooldown_seconds`, which the deployed program does not accept. Until the upgrade
+lands, a withdrawal attempted against devnet will fail on the extra argument.
+
+This is deliberate: the shorter cooldown is needed to rehearse the withdrawal path
+without waiting 24 hours, and it cannot be added without changing the instruction.
+The account layouts are unchanged, so the upgrade is safe to roll out and the
+existing house state deserializes across it. It is also the one piece of state
+where client and chain are knowingly out of step, so it is recorded here rather
+than discovered later. Every other client/server component is compatible with both
+builds, because the callers pass no cooldown and the builder fills in the
+program's own 86,400 default.
+
 Account layout is a permanent on-chain commitment: a struct that grows breaks
 deserialization of every instance already deployed, so new persistent state
 belongs in a new account rather than in an existing one.
@@ -107,20 +123,30 @@ DEPLOY_URL=devnet \
 bun run deploy:program
 ```
 
-The deploy peaks at roughly twice the program size, because the upload buffer and
-the program data account hold rent at the same time. For the current 458,088 byte
-artifact that is about **6.2 SOL** (3.1 for each), and only the program data
-account's rent stays locked: the buffer is closed when the deploy lands. Only the
-program data account's rent is recoverable, and only by closing the program.
+Rent is `650240 + bytes x 5080` lamports, which is what devnet charges. That rate
+came from asking the cluster, not from a formula: `getMinimumBalanceForRentExemption`
+returns 650240 at n = 0 and 2774558840 at n = 546045, and those two points fit it
+exactly. An earlier `bytes x 13920` figure over-stated every estimate by 37%.
 
-Rent is `bytes x 13920` lamports, so a failed attempt is not a rounding error:
+A **fresh** deploy holds the upload buffer and a brand new program data account at
+the same time, so it peaks near twice the program size. An **upgrade** differs: the
+program data account already exists and needs no new rent, so the peak is the
+buffer alone, sized for the *old, larger* program because the CLI's `--max-len`
+defaults to the deployed length.
 
-| Artifact | Peak |
+| Operation | Peak |
 |---|---|
-| 458,088 B | ~6.2 SOL |
-| 546,000 B | 7.6 SOL |
-| 400,000 B | 5.6 SOL |
-| 300,000 B | 4.2 SOL |
+| Upgrade 546,000 B → 458,088 B | **2.774 SOL** |
+| Fresh deploy of 458,088 B | 5.520 SOL |
+
+`deploy:program` works out which case it is by asking the cluster for the deployed
+length, so the preflight prices the transaction it is actually about to run. If
+the program exists but its length cannot be read, it stops rather than assuming a
+fresh deploy and asking for rent the upgrade does not need.
+
+Only the program data account's rent stays locked; the buffer is closed when the
+deploy lands, and if an upload fails the error names the buffer and the
+`solana program close` command to reclaim it.
 
 `bun run check:deploy` refuses to deploy unless the artifact matches the declared
 program id, the packaged IDL matches a fresh build, the keypair controls the

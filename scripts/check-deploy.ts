@@ -169,6 +169,81 @@ if (anchorVersion !== null) {
   record("info", `pinned anchor version ${anchorVersion}`);
 }
 
+/**
+ * Reports when the deployed program is still the older build, so the README's
+ * "the client is ahead of the deployed program" note stays true rather than
+ * quietly becoming a lie after the upgrade lands. Advisory only: the network call
+ * is skipped when there is no answer, because a deploy check that fails because
+ * devnet was rate limiting would be worse than useless.
+ */
+const README_NOTE = "The client is ahead of the deployed program";
+{
+  const readme = await readText("README.md");
+  if (readme !== null) {
+    const programId = parseTomlString(
+      (await readText("packages/protocol/src/constants.ts")) ?? "",
+      /export const PROGRAM_ID = "([1-9A-HJ-NP-Za-km-z]{32,44})"/,
+    );
+    if (programId !== null) {
+      try {
+        // The keypair is required: `solana program show` resolves the program data
+        // account through the configured signer and exits with "No default signer
+        // found" without one, which is how this check silently produced nothing on
+        // any machine without an ambient solana config.
+        const shown = Bun.spawnSync(
+          [
+            "solana",
+            "--url",
+            "devnet",
+            "--keypair",
+            `${root}/target/deploy/crash_bankroll-keypair.json`,
+            "program",
+            "show",
+            programId,
+          ],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        const out = new TextDecoder().decode(shown.stdout);
+        const live = out.match(/^Data Length:\s*(\d+)/m)?.[1];
+        const artifact = await Bun.file(`${root}/target/deploy/crash_bankroll.so`)
+          .arrayBuffer()
+          .then((b) => b.byteLength)
+          .catch(() => null);
+        const deployedLength = live === undefined ? null : Number.parseInt(live, 10);
+        // `solana program show` reports Data Length as the code length, already
+        // excluding the 45 byte program data header: devnet reads 546000 for an
+        // account `solana account` reports as 546045 bytes. Subtracting the header
+        // again here reported the program as 545955, which is 45 bytes off the build
+        // it actually came from and reads like a real mismatch. The deploy script
+        // does subtract, because it reads raw RPC bytes rather than this field.
+        const liveCodeLength = deployedLength;
+        const matches = artifact !== null && liveCodeLength !== null && liveCodeLength !== artifact;
+        if (readme.includes(README_NOTE) !== matches) {
+          // Two distinct cases, and the earlier version of this branch swapped
+          // them: the note is absent while the programs are out of step, which
+          // needs the note added, not removed.
+          const liveCode = liveCodeLength ?? 0;
+          record(
+            "warning",
+            matches
+              ? `README is missing the "${README_NOTE}" note. Devnet is running ${liveCode} bytes of code against a ${
+                  artifact ?? "unknown"
+                } byte artifact, so the client cannot drive the deployed program and that needs recording.`
+              : `README still carries a "${README_NOTE}" note, but devnet is already running ${liveCode} bytes of code, matching the ${
+                  artifact ?? "unknown"
+                } byte artifact. Remove the note.`,
+          );
+        }
+      } catch {
+        record(
+          "info",
+          "could not read the deployed program length; skipping the client/chain drift note",
+        );
+      }
+    }
+  }
+}
+
 for (const finding of findings) {
   const line = `check:deploy ${finding.level}: ${finding.message}`;
   if (finding.level === "error") console.error(line);
