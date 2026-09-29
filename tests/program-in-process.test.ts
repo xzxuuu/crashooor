@@ -1194,6 +1194,107 @@ describe("release artifact in process", () => {
     expect(house.reservedPayout > 0n).toBe(true);
   });
 
+  test("the escrow total can never exceed the live request amount", async () => {
+    // cancel_withdraw transfers the whole escrow balance and requires it to end at
+    // zero, while the event it emits carries request.amount. Those agree only while
+    // the escrow cannot hold more than the live request, so this pins that: a
+    // second overlapping request is refused, leaving the two equal at cancel time.
+    const h = await harness();
+    await setUpHouse(h);
+    const owner = await generateKeyPairSigner();
+    svmAirdrop(h.svm, owner.address, 20n * 1_000_000_000n);
+    const ownerHsol = (await deriveAssociatedTokenAddress(owner.address, h.mint))[0];
+    await h.send(
+      [
+        buildDeposit({
+          depositor: owner,
+          recipient: ownerHsol,
+          house: h.house,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          amount: 4_000_000_000n,
+        }),
+      ],
+      [owner],
+    );
+    const [escrow] = await deriveWithdrawalEscrow(owner.address);
+    const escrowHsol = (await deriveAssociatedTokenAddress(escrow, h.mint))[0];
+    const [request] = await deriveWithdrawalRequest(owner.address);
+    const first = 1_000_000_000n;
+    expect(
+      (
+        await h.send(
+          [
+            buildRequestWithdraw({
+              owner,
+              house: h.house,
+              vault: h.vault,
+              hsol_mint: h.mint,
+              owner_hsol: ownerHsol,
+              escrow,
+              escrow_hsol: escrowHsol,
+              request,
+              amount: first,
+              cooldownSeconds: 3_600n,
+            }),
+          ],
+          [owner],
+        )
+      ).errorText,
+    ).toBeNull();
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(first);
+
+    // A second request while the first is live is what would let the escrow hold
+    // more than request.amount, which is the only way the cancel event could
+    // under-report. It is rejected by the state transition check, so the escrow
+    // total and the request amount cannot drift apart.
+    const bigger = 2_000_000_000n;
+    const second = await h.send(
+      [
+        buildRequestWithdraw({
+          owner,
+          house: h.house,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          owner_hsol: ownerHsol,
+          escrow,
+          escrow_hsol: escrowHsol,
+          request,
+          amount: bigger,
+          cooldownSeconds: 3_600n,
+        }),
+      ],
+      [owner],
+    );
+    expect(second.ok).toBe(false);
+    expect(second.errorName).toBe("InvalidStateTransition");
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(first);
+    expect((decode(h.svm, request) as { amount: bigint }).amount).toBe(first);
+
+    const beforeCancel = tokenAmount(h.svm, ownerHsol);
+    const canceled = await h.send(
+      [
+        buildCancelWithdraw({
+          house: h.house,
+          request,
+          owner,
+          escrow,
+          escrow_hsol: escrowHsol,
+          owner_hsol: ownerHsol,
+          vault: h.vault,
+          hsol_mint: h.mint,
+        }),
+      ],
+      [owner],
+    );
+    expect(canceled.errorText).toBeNull();
+    const refunded = tokenAmount(h.svm, ownerHsol) - beforeCancel;
+    // The player's balance went back up, so the escrow was drained. The question
+    // is whether the event agreed with it.
+    expect(refunded).toBe(first);
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(0n);
+  });
+
   test("cancels an active withdrawal request", async () => {
     const h = await harness();
     await setUpHouse(h);
