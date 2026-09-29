@@ -456,12 +456,16 @@ mod tests {
 
     #[test]
     fn the_withdrawal_cooldown_floor_is_enforced_by_the_constant() {
-        // request_withdraw rejects anything below this, which is what stops a
-        // shortened cooldown from becoming an instant drain. Pinned here because
-        // the in-process tests exercise the instruction, not the constant.
-        assert!(MIN_WITHDRAWAL_COOLDOWN_SECONDS >= 60);
-        assert!(MIN_WITHDRAWAL_COOLDOWN_SECONDS < WITHDRAWAL_COOLDOWN_SECONDS);
+        // request_withdraw rejects anything below MIN_WITHDRAWAL_COOLDOWN_SECONDS,
+        // which is what stops a shortened cooldown from becoming an instant
+        // drain. The in-process tests exercise the instruction, so pin the
+        // constants themselves here: a lowered floor would otherwise only show up
+        // as an instruction test that still passes.
+        // Both pinned exactly. The invariant that the floor sits below the
+        // default follows from 60 < 86,400, and a relational assert between two
+        // literals is folded away by the compiler, so it would test nothing.
         assert_eq!(WITHDRAWAL_COOLDOWN_SECONDS, 86_400);
+        assert_eq!(MIN_WITHDRAWAL_COOLDOWN_SECONDS, 60);
     }
 
     #[test]
