@@ -1444,6 +1444,68 @@ describe("release artifact in process", () => {
     expect((decode(h.svm, betAfter) as { status: string }).status).toBe("Pending");
   });
 
+  test("funding mid round is allowed, and that asymmetry with sweep_house is deliberate", async () => {
+    // sweep_house refuses while a round is active, because the vault holds lamports
+    // owed to outstanding bets and taking them would break that promise. fund_house
+    // only adds lamports, so there is nothing for it to break: the round's payout
+    // cap was snapshotted at commit and does not move, and the solvency invariant
+    // can only be helped. The two instructions look asymmetric and are not, so this
+    // pins the behaviour and the reasoning rather than leaving it to be read as an
+    // oversight that should be "fixed" by adding a guard.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+    const [roundPda] = await deriveGameRound(0n);
+    const player = await generateKeyPairSigner();
+    svmAirdrop(h.svm, player.address, 50n * 1_000_000_000n);
+    const [playerHsol] = await deriveAssociatedTokenAddress(player.address, h.mint);
+    await h.send(
+      [
+        buildDeposit({
+          depositor: player,
+          recipient: playerHsol,
+          house: h.house,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          amount: 10_000_000_000n,
+        }),
+      ],
+      [player],
+    );
+    const capBefore = (decode(h.svm, roundPda) as { payoutCap: bigint }).payoutCap;
+
+    expect(
+      (
+        await h.send([
+          buildFundHouse({
+            authority: h.authority,
+            house: h.house,
+            vault: h.vault,
+            hsol_mint: h.mint,
+            amount: 5_000_000_000n,
+          }),
+        ])
+      ).errorText,
+    ).toBeNull();
+
+    // The round is untouched: its cap was fixed at commit time.
+    expect((decode(h.svm, roundPda) as { payoutCap: bigint }).payoutCap).toBe(capBefore);
+    expect((decode(h.svm, h.house) as { hasActiveRound: boolean }).hasActiveRound).toBe(true);
+    // And the sweep direction is still refused mid round, which is the half of
+    // the asymmetry that is a safety property rather than a convenience.
+    const sweep = await h.send([
+      buildSweepHouse({
+        authority: h.authority,
+        beneficiary: h.authority.address,
+        house: h.house,
+        vault: h.vault,
+        hsol_mint: h.mint,
+      }),
+    ]);
+    expect(sweep.errorName).toBe("ActiveRoundExists");
+  });
+
   test("a pending withdrawal escrows tokens a bet cannot reach", async () => {
     // A withdrawal escrows the player's HSOL, while a bet stakes native lamports
     // moved by a system transfer from the player. They are different assets, so

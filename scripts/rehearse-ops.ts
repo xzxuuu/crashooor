@@ -135,10 +135,37 @@ async function tokenAmountEventually(
   throw new Error(`${label} still reads zero after 30 seconds, so the write is not visible yet.`);
 }
 
+/**
+ * The public devnet RPC rate limits by returning 429, and a rehearsal makes enough
+ * sequential reads to hit it. Left alone that surfaces as "HTTP error (429): Too
+ * Many Requests" attributed to whatever instruction happened to be running, which
+ * reads as the chain refusing a transaction it actually accepted. Retrying with a
+ * backoff keeps a rate limited read as what it is.
+ */
+async function readWithRetry<T>(operation: () => Promise<T>, label: string): Promise<T> {
+  let delay = 1_500;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const rateLimited = message.includes("429") || message.includes("Too Many Requests");
+      if (!rateLimited) throw error;
+      if (attempt === 5) {
+        throw new Error(`${label} is still rate limited after 6 attempts: ${message}`);
+      }
+      await Bun.sleep(delay);
+      delay = Math.min(delay * 2, 16_000);
+    }
+  }
+  throw new Error(`${label} could not be read`);
+}
+
 async function lamports(rpc: ReturnType<typeof createSolanaRpc>, account: string): Promise<bigint> {
-  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
-    commitment: "confirmed",
-  });
+  const fetched = await readWithRetry(
+    () => fetchEncodedAccount(rpc, address(account as never), { commitment: "confirmed" }),
+    `the lamports of ${account}`,
+  );
   return fetched.exists ? fetched.lamports : 0n;
 }
 
@@ -168,9 +195,10 @@ async function tokenAmount(
   rpc: ReturnType<typeof createSolanaRpc>,
   account: string,
 ): Promise<bigint> {
-  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
-    commitment: "confirmed",
-  });
+  const fetched = await readWithRetry(
+    () => fetchEncodedAccount(rpc, address(account as never), { commitment: "confirmed" }),
+    `the token balance of ${account}`,
+  );
   if (!fetched.exists) return 0n;
   const data = fetched.data;
   if (data.byteLength < 72) return 0n;

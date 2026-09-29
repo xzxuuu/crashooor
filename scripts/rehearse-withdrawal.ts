@@ -141,10 +141,52 @@ async function lamportsEventually(
   );
 }
 
+/** Polls a token balance until it reaches zero, which only happens after a write lands. */
+async function pollUntilZero(
+  rpc: ReturnType<typeof createSolanaRpc>,
+  account: string,
+  label: string,
+): Promise<bigint> {
+  let last = await tokenAmount(rpc, account);
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (last === 0n) return 0n;
+    await Bun.sleep(1000);
+    last = await tokenAmount(rpc, account);
+  }
+  throw new Error(`${label} still holds ${sol(last)} after 30 seconds.`);
+}
+
+/**
+ * The public devnet RPC rate limits by returning 429, and a rehearsal makes enough
+ * sequential reads to hit it. Left alone that surfaces as "HTTP error (429): Too
+ * Many Requests" attributed to whatever instruction happened to be running, which
+ * reads as the chain refusing a transaction it actually accepted. Retrying with a
+ * backoff keeps a rate limited read as what it is.
+ */
+async function readWithRetry<T>(operation: () => Promise<T>, label: string): Promise<T> {
+  let delay = 1_500;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const rateLimited = message.includes("429") || message.includes("Too Many Requests");
+      if (!rateLimited) throw error;
+      if (attempt === 5) {
+        throw new Error(`${label} is still rate limited after 6 attempts: ${message}`);
+      }
+      await Bun.sleep(delay);
+      delay = Math.min(delay * 2, 16_000);
+    }
+  }
+  throw new Error(`${label} could not be read`);
+}
+
 async function lamports(rpc: ReturnType<typeof createSolanaRpc>, account: string): Promise<bigint> {
-  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
-    commitment: "confirmed",
-  });
+  const fetched = await readWithRetry(
+    () => fetchEncodedAccount(rpc, address(account as never), { commitment: "confirmed" }),
+    `the lamports of ${account}`,
+  );
   return fetched.exists ? fetched.lamports : 0n;
 }
 
@@ -152,9 +194,10 @@ async function tokenAmount(
   rpc: ReturnType<typeof createSolanaRpc>,
   account: string,
 ): Promise<bigint> {
-  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
-    commitment: "confirmed",
-  });
+  const fetched = await readWithRetry(
+    () => fetchEncodedAccount(rpc, address(account as never), { commitment: "confirmed" }),
+    `the token balance of ${account}`,
+  );
   if (!fetched.exists) return 0n;
   // SPL token layout: mint(32) + owner(32) + amount u64 little endian at 64.
   // The bytes are read out of the view itself rather than through a DataView over
@@ -515,12 +558,18 @@ export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRe
     ],
     "cancel_withdraw",
   );
+  // Polled, not sampled once. The escrow is closed by this instruction, so
+  // "refunded" and "escrow empty" are only observable after the write lands, and
+  // a single read taken straight after confirmation still sees the pre-cancel
+  // state. That reported a cancel that had worked as one that had refunded
+  // nothing. The escrow reaching zero is the signal to wait on, since it can only
+  // happen once the tokens have actually moved.
+  const afterCancelEscrow = await pollUntilZero(rpc, escrowHsol, "the escrow after cancel");
   const afterCancel = await tokenAmount(rpc, ownerHsol);
   const refunded = afterCancel - beforeCancel;
   if (refunded !== DEPOSIT_LAMPORTS) {
     throw new Error(`cancel refunded ${sol(refunded)}, expected ${sol(DEPOSIT_LAMPORTS)}`);
   }
-  const afterCancelEscrow = await tokenAmount(rpc, escrowHsol);
   if (afterCancelEscrow !== 0n) {
     throw new Error(`cancel left ${sol(afterCancelEscrow)} in the escrow`);
   }
