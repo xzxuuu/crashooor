@@ -1876,6 +1876,119 @@
       ]
     },
     {
+      "name": "fund_house",
+      "discriminator": [
+        175,
+        231,
+        49,
+        44,
+        144,
+        102,
+        41,
+        69
+      ],
+      "accounts": [
+        {
+          "name": "house",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  117,
+                  115,
+                  101,
+                  95,
+                  98,
+                  97,
+                  110,
+                  107,
+                  114,
+                  111,
+                  108,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "house"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  117,
+                  115,
+                  101,
+                  95,
+                  98,
+                  97,
+                  110,
+                  107,
+                  114,
+                  111,
+                  108,
+                  108,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "hsol_mint",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  115,
+                  111,
+                  108,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "sweep_house",
       "discriminator": [
         76,
@@ -2382,6 +2495,41 @@
         16,
         240,
         31
+      ]
+    },
+    {
+      "name": "HouseFundedEvent",
+      "discriminator": [
+        219,
+        101,
+        126,
+        203,
+        143,
+        60,
+        95,
+        94
+      ],
+      "fields": [
+        {
+          "name": "funder",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "previous_surplus",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "remaining_supply",
+          "type": "u64",
+          "index": false
+        }
       ]
     },
     {

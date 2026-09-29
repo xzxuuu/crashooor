@@ -4,8 +4,12 @@ import { isJobAction, JOB_ACTIONS, type JobAction } from "../src/jobs";
 
 // Authority-only admin levers that must never be relayed on a user's behalf:
 // they either create the house or move its funds.
+// Instructions an operator runs directly rather than through a job. The house
+// funding ones are authority only: a relayer acting for a player must not be
+// able to move the house's own bankroll in or out of the vault.
 const RELAYER_EXCLUDED_INSTRUCTIONS = new Set([
   "initialize_house",
+  "fund_house",
   "sweep_house",
   "set_withdrawal_cooldown",
 ]);

@@ -33,6 +33,13 @@ pub mod crash_bankroll {
         instructions::handle_deposit(ctx, amount)
     }
 
+    /// Adds lamports to the vault without minting hSOL, creating the surplus
+    /// that place_bet is measured against. See `handle_fund_house` for why this
+    /// is separate from deposit.
+    pub fn fund_house(ctx: Context<FundHouse>, amount: u64) -> Result<()> {
+        instructions::handle_fund_house(ctx, amount)
+    }
+
     pub fn sweep_house(ctx: Context<SweepHouse>) -> Result<()> {
         instructions::handle_sweep_house(ctx)
     }

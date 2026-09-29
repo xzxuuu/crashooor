@@ -20,6 +20,7 @@ import {
   buildDeposit,
   buildExpireRound,
   buildFinalizeRound,
+  buildFundHouse,
   buildIdlInstruction,
   buildInitializeHouse,
   buildInitializeSeedBatch,
@@ -350,6 +351,16 @@ describe("canonical chain package", () => {
         buildDeposit({
           depositor: signers,
           recipient: address,
+          house: address,
+          vault: address,
+          hsol_mint: address,
+          amount: 1n,
+        }),
+      ],
+      [
+        "fund_house",
+        buildFundHouse({
+          authority: signers,
           house: address,
           vault: address,
           hsol_mint: address,

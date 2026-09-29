@@ -8,6 +8,7 @@ import {
   buildDeposit,
   buildExpireRound,
   buildFinalizeRound,
+  buildFundHouse,
   buildInitializeHouse,
   buildInitializeSeedBatch,
   buildPlaceBet,
@@ -47,7 +48,7 @@ import { LiteSVM } from "litesvm";
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const PDA_RENT = 3_000_000n;
 const VAULT_LAMPORTS = 40n * 1_000_000_000n;
-const ARTIFACT = "target/deploy/crash_bankroll.so";
+const ARTIFACT = process.env.TEST_ARTIFACT ?? "target/deploy/crash_bankroll.so";
 const ROUND_SECONDS = 10n;
 const HOUSE_MIN_SECONDS = 30n;
 const TIMEOUT_SECONDS = 120n;
@@ -1310,6 +1311,137 @@ describe("release artifact in process", () => {
     expect(refused.ok).toBe(false);
     expect(["BankrollInsolvent", "BetExceedsPayoutCap"]).toContain(refused.errorName);
     expect(surplus < vaultLamports).toBe(true);
+  });
+
+  test("fund_house creates the surplus that lets the house accept a real bet", async () => {
+    // The reason this instruction exists. A deposit mints hSOL 1:1, so it leaves
+    // the surplus unchanged and the house is limited to bets of about half its
+    // rent dust. Funding the vault with unbacked lamports is what makes a real
+    // stake possible, and this asserts the whole chain: no hSOL is minted, the
+    // surplus rises by exactly the amount funded, and a bet refused beforehand is
+    // accepted afterwards.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+
+    const surplusOf = (): bigint => {
+      const vault = h.svm.getAccount(h.vault)?.lamports ?? 0n;
+      const mint = h.svm.getAccount(h.mint) as unknown as { data: Uint8Array };
+      let supply = 0n;
+      for (let i = 0; i < 8; i += 1) supply |= BigInt(mint.data[36 + i]) << BigInt(8 * i);
+      return vault - supply;
+    };
+
+    const player = await generateKeyPairSigner();
+    svmAirdrop(h.svm, player.address, 50n * 1_000_000_000n);
+    const [betPda] = await deriveUserBet(0n, player.address);
+    // Sized from the round's payout cap rather than chosen, because the cap is
+    // 1% of the vault at commit time and a fixed stake here would test the cap
+    // instead of the funding. The point of the test is that funding lifts the
+    // surplus, so the stake has to sit under the cap and above the pre-funding
+    // surplus, which the vault below is arranged to make true.
+    const stake = 300_000_000n;
+    const place = (roundPda: Address) =>
+      h.send(
+        [
+          buildPlaceBet({
+            player,
+            house: h.house,
+            round: roundPda,
+            vault: h.vault,
+            hsol_mint: h.mint,
+            bet: betPda,
+            roundId: 0n,
+            stakeLamports: stake,
+            autoCashoutBps: 20_000,
+          }),
+        ],
+        [player],
+      );
+
+    // First round, committed before any funding, refuses the stake because the
+    // surplus cannot cover a 2x payout at this stake size.
+    await commitRound(h, 0n);
+    const [roundBefore] = await deriveGameRound(0n);
+    const refused = await place(roundBefore);
+    expect(refused.ok).toBe(false);
+    expect(["BankrollInsolvent", "BetExceedsPayoutCap"]).toContain(refused.errorName);
+
+    const supplyBefore = (() => {
+      const mint = h.svm.getAccount(h.mint) as unknown as { data: Uint8Array };
+      let v = 0n;
+      for (let i = 0; i < 8; i += 1) v |= BigInt(mint.data[36 + i]) << BigInt(8 * i);
+      return v;
+    })();
+    const surplusBefore = surplusOf();
+    const funding = 20_000_000_000n;
+    expect(
+      (
+        await h.send([
+          buildFundHouse({
+            authority: h.authority,
+            house: h.house,
+            vault: h.vault,
+            hsol_mint: h.mint,
+            amount: funding,
+          }),
+        ])
+      ).errorText,
+    ).toBeNull();
+
+    // No hSOL was minted, and the surplus rose by exactly what was funded.
+    const supplyAfter = (() => {
+      const mint = h.svm.getAccount(h.mint) as unknown as { data: Uint8Array };
+      let v = 0n;
+      for (let i = 0; i < 8; i += 1) v |= BigInt(mint.data[36 + i]) << BigInt(8 * i);
+      return v;
+    })();
+    expect(supplyAfter).toBe(supplyBefore);
+    expect(surplusOf()).toBe(surplusBefore + funding);
+
+    // The next round is committed after the funding, so its payout cap is 1% of a
+    // vault that now includes the bankroll. A round committed before the funding
+    // would keep the old cap and refuse the bet for a reason that has nothing to
+    // do with fund_house, which is why this is a second round.
+    // Round 0 is cleared by finalizing it, which completes a round nobody bet on
+    // and frees the house, so round 1 can be committed.
+    h.clock(START_SECONDS + ROUND_SECONDS);
+    await h.send([buildCloseBetting({ round: roundBefore, roundId: 0n })]);
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS);
+    expect(
+      (
+        await h.send([
+          buildFinalizeRound({
+            house: h.house,
+            authority: h.authority,
+            round: roundBefore,
+            roundId: 0n,
+            seed: SEED,
+          }),
+        ])
+      ).errorText,
+    ).toBeNull();
+    await commitRound(h, 1n, SEED_TWO);
+    const [roundAfter] = await deriveGameRound(1n);
+    const [betAfter] = await deriveUserBet(1n, player.address);
+    const accepted = await h.send(
+      [
+        buildPlaceBet({
+          player,
+          house: h.house,
+          round: roundAfter,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          bet: betAfter,
+          roundId: 1n,
+          stakeLamports: stake,
+          autoCashoutBps: 20_000,
+        }),
+      ],
+      [player],
+    );
+    expect(accepted.errorText).toBeNull();
+    expect((decode(h.svm, betAfter) as { status: string }).status).toBe("Pending");
   });
 
   test("a pending withdrawal escrows tokens a bet cannot reach", async () => {

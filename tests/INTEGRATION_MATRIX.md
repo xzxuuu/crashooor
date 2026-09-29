@@ -355,6 +355,28 @@ consequences worth stating plainly:
    everything leaves the house unable to accept the next bet.
 
 Neither is a bug in the sense of a broken invariant, and every path refuses
-correctly. It is a bootstrapping requirement that is currently undocumented, and
-the operators of a live house need to know it. Pinned by
-`deposits create no betting headroom, so the house cannot bootstrap`.
+correctly. It is a bootstrapping requirement, and the operators of a live house
+need to know it. Pinned by `deposits create no betting headroom, so the house
+cannot bootstrap`.
+
+## Resolution: fund_house
+
+Rather than leave the operator to discover that sending lamports to the vault
+address works, the house now has an explicit instruction for it. `fund_house`
+transfers lamports from the house authority into the vault and mints no hSOL, so
+the surplus that `place_bet` is measured against is created deliberately. It is
+the mirror image of `sweep_house`, which takes surplus away.
+
+Both are authority only and are excluded from the relayer's job actions, so a
+relayer acting for a player cannot move the house's own bankroll in or out. The
+event `HouseFundedEvent` carries the amount, the surplus before, and the supply,
+so a funding is visible in the same way a sweep is.
+
+It adds no account field and changes no existing signature, so it is an
+additive upgrade. `fund_house creates the surplus that lets the house accept a
+real bet` asserts the whole chain: a stake refused before funding is accepted
+after it, no hSOL is minted, and the surplus rises by exactly the amount funded.
+
+The artifact is now 465,400 bytes and the live program is still the 546,000 byte
+build, so the client is ahead again until this is deployed. The README records
+that and `check:deploy` enforces the note either way.

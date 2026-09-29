@@ -13,6 +13,14 @@ pub struct DepositEvent {
 }
 
 #[event]
+pub struct HouseFundedEvent {
+    pub funder: Pubkey,
+    pub amount: u64,
+    pub previous_surplus: u64,
+    pub remaining_supply: u64,
+}
+
+#[event]
 pub struct HouseSweptEvent {
     pub beneficiary: Pubkey,
     pub amount: u64,

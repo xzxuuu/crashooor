@@ -446,6 +446,32 @@ export function buildInitializeHouse(input: InitializeHouseInput): Instruction {
   );
 }
 
+export type FundHouseInput = {
+  authority: AccountInput;
+  house: AccountInput;
+  vault: AccountInput;
+  hsol_mint: AccountInput;
+  system_program?: AccountInput;
+};
+/**
+ * Adds lamports to the vault without minting hSOL, which is the only way the
+ * surplus that `place_bet` is measured against can be created on purpose. See
+ * `handle_fund_house` in the program for why this is separate from deposit.
+ */
+export function buildFundHouse(input: FundHouseInput & { amount: bigint | number }): Instruction {
+  return buildIdlInstruction(
+    "fund_house",
+    {
+      house: input.house,
+      authority: input.authority,
+      vault: input.vault,
+      hsol_mint: input.hsol_mint,
+      system_program: input.system_program ?? SYSTEM_PROGRAM,
+    },
+    { amount: input.amount },
+  );
+}
+
 export type SweepHouseInput = {
   authority: AccountInput;
   beneficiary: AccountInput;

@@ -126,6 +126,20 @@ the live house accepts is about half its surplus. Against the 15.3 SOL devnet
 vault that is roughly 0.000025 SOL, a real limit on the house rather than an
 artefact of the rehearsal.
 
+### The client is ahead of the deployed program
+
+The live devnet program is the 546,000 byte build. This repo's artifact is
+currently 465,400 bytes, because `fund_house` was added after the last upgrade.
+Until that is deployed, the live program does not expose `fund_house`, so the
+client cannot reach the instruction that bankrolls the house. Every other
+instruction is compatible, since `fund_house` is new and changes no layout and no
+existing signature.
+
+This is the one place client and chain are knowingly out of step, so it is
+recorded rather than left to be discovered as a missing instruction. `check:deploy`
+warns if this note is missing while the two disagree, or still present once they
+agree, so it cannot go stale in either direction.
+
 Account layout is a permanent on-chain commitment: a struct that grows breaks
 deserialization of every instance already deployed, so new persistent state
 belongs in a new account rather than in an existing one.

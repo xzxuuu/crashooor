@@ -3,7 +3,7 @@ use {
     crate::{
         constants::*,
         error::CrashBankrollError,
-        events::{DepositEvent, HouseSweptEvent, SeedBatchInitializedEvent},
+        events::{DepositEvent, HouseFundedEvent, HouseSweptEvent, SeedBatchInitializedEvent},
         math::{bankroll_is_consistent, checked_add_u64, checked_sub_u64},
         state::{HouseBankroll, SystemVault},
     },
@@ -310,6 +310,92 @@ pub struct SweepHouse<'info> {
     )]
     pub hsol_mint: Account<'info, Mint>,
     pub system_program: Program<'info, System>,
+}
+
+/// Adds lamports to the vault without minting hSOL, which is the only way the
+/// surplus that place_bet is measured against can be created on purpose.
+///
+/// `deposit` mints hSOL against every lamport it takes, so it leaves the surplus
+/// unchanged, and the house is then limited to bets of about half its rent dust.
+/// Sweeping works the other way and takes surplus away. Between them the house
+/// could be funded by sending lamports to the vault address directly, which
+/// works but is invisible: no event, no signature to follow, and nothing that
+/// says the transfer was the operator's intention rather than a mistake. This
+/// instruction makes that funding explicit, authority only, and symmetrical with
+/// `sweep_house`.
+///
+/// The vault keeps backing every hSOL in circulation exactly as before. What
+/// changes is that lamports above the supply are now the house's own bankroll
+/// rather than an accounting coincidence.
+#[derive(Accounts)]
+pub struct FundHouse<'info> {
+    #[account(
+        has_one = authority,
+        seeds = [HOUSE_BANKROLL_SEED],
+        bump
+    )]
+    pub house: Account<'info, HouseBankroll>,
+    pub authority: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [HOUSE_BANKROLL_VAULT_SEED],
+        bump = house.vault_bump
+    )]
+    pub vault: SystemAccount<'info>,
+    /// Present so the funding is checked against the same mint the invariant
+    /// uses, even though nothing is minted.
+    #[account(
+        seeds = [HSOL_MINT_SEED],
+        bump = house.mint_bump,
+        mint::decimals = 9,
+        mint::authority = house
+    )]
+    pub hsol_mint: Account<'info, Mint>,
+    pub system_program: Program<'info, System>,
+}
+
+pub fn handle_fund_house(ctx: Context<FundHouse>, amount: u64) -> Result<()> {
+    require!(amount > 0, CrashBankrollError::ZeroAmount);
+    validate_vault(&ctx.accounts.vault.to_account_info())?;
+    // No mint, so the invariant only has to keep holding, which a transfer into
+    // the vault can only make more true. Checked rather than assumed so a vault
+    // that is already short of the supply fails loudly here instead of silently
+    // absorbing the funding and leaving the solvency bug in place.
+    require!(
+        bankroll_is_consistent(
+            ctx.accounts.vault.lamports(),
+            ctx.accounts.hsol_mint.supply,
+            ctx.accounts.house.reserved_payout
+        ),
+        CrashBankrollError::BankrollInsolvent
+    );
+    let surplus_before =
+        checked_sub_u64(ctx.accounts.vault.lamports(), ctx.accounts.hsol_mint.supply)?;
+    let supply = ctx.accounts.hsol_mint.supply;
+    ctx.accounts.house.enter_processing()?;
+    let transfer_result = system_program::transfer(
+        CpiContext::new(
+            ctx.accounts.system_program.key(),
+            system_program::Transfer {
+                from: ctx.accounts.authority.to_account_info(),
+                to: ctx.accounts.vault.to_account_info(),
+            },
+        ),
+        amount,
+    );
+    ctx.accounts.house.exit_processing();
+    transfer_result?;
+    require!(
+        !ctx.accounts.house.processing,
+        CrashBankrollError::HouseBusy
+    );
+    emit!(HouseFundedEvent {
+        funder: ctx.accounts.authority.key(),
+        amount,
+        previous_surplus: surplus_before,
+        remaining_supply: supply,
+    });
+    Ok(())
 }
 
 pub fn handle_sweep_house(ctx: Context<SweepHouse>) -> Result<()> {
