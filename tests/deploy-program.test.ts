@@ -70,6 +70,54 @@ describe("program deployment", () => {
     expect(upgrade.programDataExemptLamports).toBe((128 + size + 45) * (3480 * 2));
   });
 
+  test("a failed upload tells the operator how to reclaim the buffer", async () => {
+    // A failed upload leaves rent locked in a buffer. Earlier in this project four
+    // such buffers were abandoned, and finding the reclaim command came later.
+    const buffer = "7RHzzL2Af7d8BHkZCGuDeQwHVd2UBGcjo3Ngc8xNrHG4";
+    const await1 = deployProgram({
+      url: "https://api.devnet.solana.com",
+      keypairPath: "target/deploy/crash_bankroll-keypair.json",
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      run: async (_cmd, args) => {
+        if (args.includes("balance")) {
+          return { code: 0, stdout: "999.000000000 SOL\n", stderr: "" };
+        }
+        if (args.includes("account")) return { code: 1, stdout: "", stderr: "not found" };
+        if (args.includes("deploy")) {
+          return {
+            code: 1,
+            stdout: "",
+            stderr: `Error: Data writes to account failed\nsolana program close ${buffer}\n`,
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    await expect(await1).rejects.toThrow(buffer);
+    await expect(await1).rejects.toThrow("holding rent");
+  });
+
+  test("the balance preflight names the path it actually took", async () => {
+    const thin = async (_cmd: string, args: string[]) => {
+      if (args.includes("balance")) return { code: 0, stdout: "0.100000000 SOL\n", stderr: "" };
+      if (args.includes("account")) return { code: 1, stdout: "", stderr: "not found" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const shared = {
+      url: "https://api.devnet.solana.com",
+      keypairPath: "target/deploy/crash_bankroll-keypair.json",
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      run: thin,
+    };
+    // An upgrade must not tell the operator it needs a new program data account.
+    await expect(
+      deployProgram({ ...shared, isUpgrade: true, deployedLength: 546_000 }),
+    ).rejects.toThrow("already exists");
+    await expect(deployProgram({ ...shared })).rejects.toThrow("new program data account");
+  });
+
   test("detects an already deployed program so the upgrade path is used", async () => {
     // The CLI entry point derives isUpgrade from the cluster rather than a flag,
     // because assuming a fresh deploy when the program already exists demands

@@ -201,9 +201,13 @@ export async function deployProgram(options: DeployOptions): Promise<{
     throw new DeployError("balance", "the deploy account holds no sol");
   }
   if (available < rent.peakLamports / 1e9) {
+    const breakdown =
+      options.isUpgrade === true
+        ? `${(rent.bufferLamports / 1e9).toFixed(3)} for the upload buffer; the program data account already exists and needs no rent`
+        : `${(rent.bufferLamports / 1e9).toFixed(3)} for the upload buffer plus ${(rent.programDataExemptLamports / 1e9).toFixed(3)} for the new program data account`;
     throw new DeployError(
       "balance",
-      `the deploy account holds ${available} SOL but a deploy peaks at ${(rent.peakLamports / 1e9).toFixed(3)} SOL of rent (${(rent.bufferLamports / 1e9).toFixed(3)} for the upload buffer plus ${(rent.programDataLamports / 1e9).toFixed(3)} for the program data account)`,
+      `the deploy account holds ${available} SOL but a deploy peaks at ${(rent.peakLamports / 1e9).toFixed(3)} SOL of rent (${breakdown})`,
     );
   }
 
@@ -245,7 +249,19 @@ export async function deployProgram(options: DeployOptions): Promise<{
     options.programPath,
   ]);
   if (upload.code !== 0) {
-    throw new DeployError("upload", upload.stderr.trim() || upload.stdout.trim());
+    const detail = upload.stderr.trim() || upload.stdout.trim();
+    // A failed upload leaves a rent funded buffer behind. It is reclaimable, and
+    // on a failed write the buffer's authority is the fee payer, so say so rather
+    // than leaving the operator to discover it and assume the SOL is gone.
+    const abandoned = upload.stderr.match(
+      /solana program close ([1-9A-HJ-NP-Za-km-z]{32,44})/,
+    )?.[1];
+    throw new DeployError(
+      "upload",
+      abandoned === undefined
+        ? detail
+        : `${detail}\n\nThe upload buffer ${abandoned} is holding rent. Reclaim it with:\n  solana program close ${abandoned} --recipient <FEE_PAYER> --keypair <FEE_PAYER> --url ${options.url}\n(a failed write leaves the fee payer as the buffer authority, so no --authority is needed)`,
+    );
   }
   const signature = upload.stdout.trim().split("\n").pop() ?? "";
 
