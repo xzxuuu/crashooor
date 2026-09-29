@@ -35,6 +35,14 @@ export type DeployOptions = {
   programId: string;
   feePayerPath?: string;
   computeUnitPriceMicroLamports?: number;
+  /**
+   * Set when the program is already deployed at programId. The peak rent then
+   * excludes a program data account that already exists, and the upload buffer is
+   * sized for `deployedLength` because the CLI's --max-len defaults to the
+   * originally deployed program rather than the new artifact.
+   */
+  isUpgrade?: boolean;
+  deployedLength?: number;
   run?: Run;
   verify?: (
     url: string,
@@ -79,7 +87,23 @@ export async function readProgramKeypair(path: string): Promise<string> {
 export type DeployRent = {
   programDataLamports: number;
   bufferLamports: number;
+  /**
+   * New program data rent actually required by this deploy. Zero for an upgrade,
+   * because the account already exists and is not reallocated.
+   */
+  newProgramDataLamports: number;
+  /**
+   * Upload buffer rent, which is always new and always required.
+   */
+  newBufferLamports: number;
+  /**
+   * Total the fee payer must be able to cover at the moment both are held. For a
+   * fresh deploy that is the buffer plus the new program data account; for an
+   * upgrade it is the buffer alone, since the data account already exists.
+   */
   peakLamports: number;
+  /** Total rent exemption the program data account will hold once deployed. */
+  programDataExemptLamports: number;
 };
 
 const RENT_EXEMPTION_LAMPORTS_PER_BYTE = 3480 * 2;
@@ -88,20 +112,40 @@ const PROGRAM_DATA_OVERHEAD_BYTES = 45;
 const BUFFER_LENGTH_PREFIX_BYTES = 4;
 
 /**
- * A deploy holds the upload buffer and the program data account rent at the
- * same time, so the peak requirement is roughly double the program size.
- * Underestimating this is what makes a funded deploy fail halfway through.
+ * Peak rent a deploy needs from the fee payer.
+ *
+ * A fresh deploy holds the upload buffer and a brand new program data account at
+ * the same time, so the peak is roughly double the program size, and
+ * underestimating it is what makes a funded deploy fail halfway through.
+ *
+ * An upgrade differs: the program data account already exists, so it needs no new
+ * rent and the peak is the buffer alone. Telling the two apart matters because
+ * getting it wrong is not conservative in the safe direction; it either demands
+ * ~1 SOL the wallet does not have, or hides rent an upgrade really does need.
+ *
+ * The buffer is sized by the CLI's `--max-len`, which defaults to the length of
+ * the *originally deployed* program rather than the new artifact. A shrinking
+ * upgrade therefore still needs a buffer for the old, larger length, which is
+ * what `deployedLength` is for.
  */
-export async function estimateDeployRent(programPath: string): Promise<DeployRent> {
+export async function estimateDeployRent(
+  programPath: string,
+  options: { isUpgrade?: boolean; deployedLength?: number } = {},
+): Promise<DeployRent> {
   const bytes = await readFile(programPath);
   const rent = (dataBytes: number) =>
     (ACCOUNT_OVERHEAD_BYTES + dataBytes) * RENT_EXEMPTION_LAMPORTS_PER_BYTE;
-  const programDataLamports = rent(bytes.byteLength + PROGRAM_DATA_OVERHEAD_BYTES);
-  const bufferLamports = rent(bytes.byteLength + BUFFER_LENGTH_PREFIX_BYTES);
+  const programDataExemptLamports = rent(bytes.byteLength + PROGRAM_DATA_OVERHEAD_BYTES);
+  const bufferBytes = options.deployedLength ?? bytes.byteLength;
+  const bufferLamports = rent(bufferBytes + BUFFER_LENGTH_PREFIX_BYTES);
+  const newProgramDataLamports = options.isUpgrade === true ? 0 : programDataExemptLamports;
   return {
-    programDataLamports,
+    programDataLamports: programDataExemptLamports,
     bufferLamports,
-    peakLamports: programDataLamports + bufferLamports,
+    newProgramDataLamports,
+    newBufferLamports: bufferLamports,
+    peakLamports: newProgramDataLamports + bufferLamports,
+    programDataExemptLamports,
   };
 }
 
@@ -149,7 +193,10 @@ export async function deployProgram(options: DeployOptions): Promise<{
     throw new DeployError("balance", balance.stderr.trim() || "could not read the balance");
   }
   const available = Number.parseFloat(balance.stdout.trim().split(" ")[0] ?? "0");
-  const rent = await estimateDeployRent(options.programPath);
+  const rent = await estimateDeployRent(options.programPath, {
+    isUpgrade: options.isUpgrade,
+    deployedLength: options.deployedLength,
+  });
   if (!Number.isFinite(available) || available <= 0) {
     throw new DeployError("balance", "the deploy account holds no sol");
   }

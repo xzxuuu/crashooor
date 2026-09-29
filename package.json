@@ -32,8 +32,9 @@
     "check:program": "bun run scripts/check-program.ts",
     "check:deploy": "bun run scripts/check-deploy.ts",
     "deploy:program": "bun run scripts/deploy-program.ts",
-    "check": "bun run typecheck && bun run typecheck:web && bun run lint && bun test && bun run check:rust && bun run check:program && bun run check:deploy",
-    "smoke:rehearsal": "SMOKE_PHASE=rehearsal bash scripts/local-e2e.sh"
+    "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:program && bun run check:deploy",
+    "smoke:rehearsal": "SMOKE_PHASE=rehearsal bash scripts/local-e2e.sh",
+    "check:secrets": "bun run scripts/check-no-keypairs.ts"
   },
   "dependencies": {
     "@solana-program/system": "0.15.0",

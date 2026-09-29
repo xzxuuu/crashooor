@@ -35,3 +35,15 @@ seed-data/
 *.seed
 *.mnemonic
 *-keypair.json
+# Solana keypairs are a 64 element JSON array of integers. Naming one anything
+# other than *-keypair.json leaves it committable, and a keypair at the repo root
+# is exactly where a throwaway one ends up. Ignore the shape, not the name.
+[0-9]*.json
+kp*.json
+dkp*.json
+bp-*.json
+t1.json
+t2.json
+probe.json
+fp.json
+upg*.json

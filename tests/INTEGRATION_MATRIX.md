@@ -137,57 +137,79 @@ DEPLOY_URL=devnet \
 `deploy:program` re-derives the address from the keypair, refuses to proceed when the program address already holds a non program account, refuses to upload when the fee wallet cannot cover the peak rent, uploads, and verifies the program is visible on the cluster before reporting success.
 
 
-## Devnet deploy failure: root cause (measured 2026-09-28)
+## Devnet deploy: what is actually known
 
-Not a size limit. The error we hit four times,
+### Corrected
 
-```
-Data writes to account failed: Custom error: Max retries exceeded
-```
+An earlier version of this document claimed devnet imposes a program size ceiling,
+established from a padded no-op program. **That was wrong**, and it was wrong
+because the measuring harness still passed `--use-rpc`, the very flag causing the
+failures. Re-running the identical bisect with that flag removed inverts every
+result:
 
-is **client side**. `strings` on the `solana` binary puts it in
-`send_and_confirm_transactions_in_parallel.rs`, alongside "Blockhash expired.
-retries remaining". It is the confirmation retry loop giving up, not an on chain
+| Size | Result |
+|---|---|
+| 267,440 B | deployed |
+| 367,440 B | deployed |
+| 467,440 B | deployed |
+| 517,440 B | deployed |
+
+There is no size ceiling. The "547,440 fails / 64,120 succeeds" result was an
+artefact of the flag, not a limit.
+
+### The actual known cause
+
+`Data writes to account failed: Custom error: Max retries exceeded` is **client
+side**. `strings` on the `solana` binary places it in
+`send_and_confirm_transactions_in_parallel.rs`, next to "Blockhash expired.
+retries remaining". It is the confirmation retry loop giving up, not an on-chain
 loader rejection.
 
-Cause: `--use-rpc`. That flag sends each program write transaction to the
-configured RPC endpoint rather than straight to validator TPUs. A 546 KB artifact
-is roughly 500 write transactions, and pushing them through the rate limited
-public devnet RPC exhausts the retry budget.
+`--use-rpc` causes it. That flag routes every program write transaction to the
+configured RPC endpoint instead of straight to validator TPUs; a large artifact is
+hundreds of write transactions, and pushing them through the rate limited public
+devnet RPC exhausts the retry budget. `scripts/deploy-program.ts` no longer passes
+it and a regression test asserts it stays out.
 
-Controlled A/B on a padded no-op program, same artifact, same day:
+### Still unexplained
 
-| Size | `--use-rpc` | default TPU/QUIC |
-|---|---|---|
-| 547,440 B | fails | **deployed** |
+A 458,088 B upgrade of the live program failed with the same error on the **TPU**
+path, minutes after a 517,440 B fresh deploy succeeded on the same path. The
+failed upload's buffer was left holding roughly 334 KB of the 546 KB it needed,
+so it died partway through rather than at a boundary.
 
-So the artifact deploys at full size. No dependency trimming is required, and the
-planned `anchor-spl` removal (to drop Token-2022) is unnecessary. What is worth
-keeping: `opt-level = "s"` is larger than `"z"` (567,192 vs 546,000 bytes at the
-time), and with `lto = "fat"` a dependency that is never called costs zero bytes,
-so dependency lists are not a size lever on their own.
+The one variable not yet isolated is fresh-deploy versus **upgrade**. A
+`ProgramData` account cannot shrink once allocated, and `--max-len` defaults to
+the length of the *originally deployed* program, so an upgrade writes into a
+buffer sized for 546,000 bytes. Verified on a local validator: a program deployed
+at 547,440 B and then "upgraded" to 64,120 B kept its 547,485 byte account and its
+3.81 SOL of rent, and the smaller code did not replace the larger.
 
-A later finding: the artifact shrank to 458,088 bytes purely from pinning
-`cargo-build-sbf` to platform-tools v1.57. The default v1.52 toolchain (rustc
-1.89) cannot parse edition2024 manifests, and `anchor-syn` pulls
-`sha2 0.11 -> digest 0.11 -> block-buffer 0.12.1`, which requires it, so the
-default toolchain could not resolve the dependency tree at all. Building with a
-working toolchain produced a smaller binary. The planned `anchor-spl` removal to
-shed Token-2022 was therefore never needed and was correctly abandoned.
+A local validator cannot finish the comparison either, because its
+`getProgramAccounts` returned empty for every filter tried, so the upgrade path
+could not be inspected from the outside.
 
-The practical lesson: the artifact being tested is only the artifact being
-deployed if the toolchain matches. Fixing a build flag silently changed the
-output, so the deployed program and the local artifact differed for a while
-before anyone noticed.
+### Related: the live program is below rent exempt
 
-`scripts/deploy-program.ts` had a comment asserting the opposite ("Large programs
-must go through the RPC path"). It was wrong and it was the bug. There is now a
-regression test asserting `--use-rpc` is absent.
+The deployed `ProgramData` account `4fqEV9vx6udBqLfjU2Esopm4TThUEAVttvqtLSn8fWLa`
+holds 2,774,558,840 lamports for 546,045 data bytes. Rent exemption for that size is
+`(546,045 + 128) * 3480 * 2 = 3,801,364,080` lamports. The account is short by
+1,026,805,240 lamports, about 1.027 SOL.
 
-Also measured, since it cost time: failed deploys leave the **fee payer** as the
-buffer authority, not the program, so a failed attempt is reclaimable immediately
-with the ops keypair and costs about 0.00001 SOL rather than the rent.
+This is a consequence of the size optimisations: the artifact was 546,000 bytes at
+deploy time, and the loader sized the account from that, but the account was never
+re-funded afterwards. It does not stop the program executing, and it is the one
+thing a future upgrade may trip over.
 
+### Toolchain note
+
+The artifact shrank to 458,088 bytes purely from pinning `cargo-build-sbf` to
+platform-tools v1.57. The default v1.52 toolchain (rustc 1.89) cannot parse
+edition2024 manifests, and `anchor-syn` pulls `sha2 0.11 -> digest 0.11 ->
+block-buffer 0.12.1`, which requires it, so the default toolchain could not resolve
+the dependency tree at all. Building with a working toolchain produced a smaller
+binary. Worth recording because the artifact under test is only the artifact under
+deploy if the toolchain matches.
 
 ## Devnet rehearsal (2026-09-28)
 

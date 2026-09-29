@@ -37,13 +37,43 @@ describe("program deployment", () => {
   });
 
   test("peaks at the buffer plus program data rent", async () => {
-    const rent = await estimateDeployRent("target/deploy/crash_bankroll.so");
     const size = (await readFile("target/deploy/crash_bankroll.so")).byteLength;
+    const rent = await estimateDeployRent("target/deploy/crash_bankroll.so");
     const perByte = 3480 * 2;
-    expect(rent.peakLamports).toBe(rent.bufferLamports + rent.programDataLamports);
     expect(rent.programDataLamports).toBe((128 + size + 45) * perByte);
     expect(rent.bufferLamports).toBe((128 + size + 4) * perByte);
-    expect(rent.peakLamports).toBeGreaterThan(rent.programDataLamports);
+  });
+
+  test("separates upgrade peak rent from a fresh deploy", async () => {
+    // An upgrade does not reallocate the program data account, so its peak is
+    // the upload buffer alone. The buffer is sized by --max-len, which defaults
+    // to the originally deployed length, so a shrinking upgrade still needs a
+    // buffer for the old, larger size.
+    const artifact = "target/deploy/crash_bankroll.so";
+    const size = (await readFile(artifact)).byteLength;
+    const fresh = await estimateDeployRent(artifact);
+    const upgrade = await estimateDeployRent(artifact, {
+      isUpgrade: true,
+      deployedLength: 546_000,
+    });
+
+    expect(fresh.newProgramDataLamports).toBeGreaterThan(0);
+    expect(fresh.peakLamports).toBe(fresh.newProgramDataLamports + fresh.newBufferLamports);
+
+    expect(upgrade.newProgramDataLamports).toBe(0);
+    expect(upgrade.peakLamports).toBe(upgrade.bufferLamports);
+    // The upgrade buffer is sized for the deployed 546,000, not the new artifact.
+    expect(upgrade.bufferLamports).toBeGreaterThan(fresh.bufferLamports);
+    expect(upgrade.peakLamports).toBeLessThan(fresh.peakLamports);
+    // The account still ends up needing exemption for the new code size.
+    expect(upgrade.programDataExemptLamports).toBe((128 + size + 45) * (3480 * 2));
+  });
+
+  test("a fresh deploy is unaffected by the upgrade options", async () => {
+    const artifact = "target/deploy/crash_bankroll.so";
+    const plain = await estimateDeployRent(artifact);
+    const explicit = await estimateDeployRent(artifact, { isUpgrade: false });
+    expect(explicit.peakLamports).toBe(plain.peakLamports);
   });
 
   test("refuses to deploy with a keypair for another program", async () => {
