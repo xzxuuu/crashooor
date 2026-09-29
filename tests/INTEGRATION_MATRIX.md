@@ -171,23 +171,36 @@ hundreds of write transactions, and pushing them through the rate limited public
 devnet RPC exhausts the retry budget. `scripts/deploy-program.ts` no longer passes
 it and a regression test asserts it stays out.
 
+### Verified: a shrinking upgrade does replace the code
+
+Tested on a local validator with a 604,968 B build then a 58,848 B build of the
+same program, each carrying a distinct marker byte so the live code could be
+identified:
+
+| Step | Result |
+|---|---|
+| fresh deploy 604,968 B | `Data Length: 604968` |
+| upgrade to 58,848 B | reported success, slot advanced |
+| read the ProgramData account | 605,013 bytes, code region holds the **new** 0xCD build |
+
+So the account keeps its original allocation and its original rent, and the
+loader writes the smaller code over the old. It does not need a bigger account and
+it does not need new program data rent. `Data Length` staying at the old value is
+expected and does not mean the upgrade failed, which is worth stating because
+`solana program show` reporting the old size is exactly what a failed upgrade
+would also look like.
+
 ### Still unexplained
 
 A 458,088 B upgrade of the live program failed with the same error on the **TPU**
 path, minutes after a 517,440 B fresh deploy succeeded on the same path. The
-failed upload's buffer was left holding roughly 334 KB of the 546 KB it needed,
-so it died partway through rather than at a boundary.
+failed upload's buffer was left holding roughly 334 KB of the 546 KB it needed, so
+it died partway through rather than at a boundary.
 
-The one variable not yet isolated is fresh-deploy versus **upgrade**. A
-`ProgramData` account cannot shrink once allocated, and `--max-len` defaults to
-the length of the *originally deployed* program, so an upgrade writes into a
-buffer sized for 546,000 bytes. Verified on a local validator: a program deployed
-at 547,440 B and then "upgraded" to 64,120 B kept its 547,485 byte account and its
-3.81 SOL of rent, and the smaller code did not replace the larger.
-
-A local validator cannot finish the comparison either, because its
-`getProgramAccounts` returned empty for every filter tried, so the upgrade path
-could not be inspected from the outside.
+Since the upgrade path itself is sound, the remaining candidates are a write that
+never completes against the rate limited public devnet endpoint, or something
+specific to this program. The buffer dying mid-write points at the former, but that
+is inference, not measurement.
 
 ### Related: the live program is below rent exempt
 
