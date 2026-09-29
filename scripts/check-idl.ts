@@ -30,6 +30,8 @@ type Idl = {
   accounts: { name: string }[];
   events?: { name: string }[];
   errors: { code: number; name: string }[];
+  /** `#[constant]` values. Anchor emits these as strings, bytes arrays or numbers. */
+  constants?: { name: string; value: string | number | (string | number)[] }[];
 };
 
 type Instruction = { name: string; args: string[] };
@@ -160,6 +162,98 @@ if (idlEvents.size !== eventStructs.length) {
   problems.push(
     `the IDL declares ${idlEvents.size} events but events.rs defines ${eventStructs.length}`,
   );
+}
+
+// `#[constant]` values reach the client through the IDL, so the IDL is the
+// authoritative statement of what the program enforces. A client default written
+// out by hand only claims to "mirror" the program, and nothing checked that it
+// still did. Both withdrawal cooldowns are compared here: the default a client
+// sends when the caller passes nothing, and the floor the program refuses to go
+// below. A drift in either would be silent, since the account layouts are
+// unchanged and the discriminator still matches.
+const idlConstants = new Map((idl.constants ?? []).map((c) => [c.name, c.value as string]));
+// Each entry names the client file that declares it, since the constants are
+// spread across the chain and protocol packages rather than one place.
+// `clientName` is separate because the two sides do not always spell these the
+// same: the program says MAX_AUTO_CASH_OUT_BPS and the client says
+// MAX_AUTO_CASHOUT_BPS. Matching on the program name alone would report both as
+// missing, so the pairing is written out rather than inferred.
+const CLIENT_MIRRORED_CONSTANTS: { name: string; clientName: string; file: string }[] = [
+  {
+    name: "WITHDRAWAL_COOLDOWN_SECONDS",
+    clientName: "WITHDRAWAL_COOLDOWN_SECONDS",
+    file: "packages/chain/src/instructions.ts",
+  },
+  {
+    name: "BPS_DENOMINATOR",
+    clientName: "BPS_DENOMINATOR",
+    file: "packages/protocol/src/constants.ts",
+  },
+  {
+    name: "INSTANT_CRASH_BPS",
+    clientName: "INSTANT_CRASH_BPS",
+    file: "packages/protocol/src/constants.ts",
+  },
+  {
+    name: "MIN_AUTO_CASH_OUT_BPS",
+    clientName: "MIN_AUTO_CASHOUT_BPS",
+    file: "packages/protocol/src/constants.ts",
+  },
+  {
+    name: "MAX_AUTO_CASH_OUT_BPS",
+    clientName: "MAX_AUTO_CASHOUT_BPS",
+    file: "packages/protocol/src/constants.ts",
+  },
+];
+for (const { name, clientName, file } of CLIENT_MIRRORED_CONSTANTS) {
+  const source = await readFile(join(repoRoot, file), "utf8");
+  const declared = new RegExp(`const ${clientName}\\s*(?::\\s*bigint)?\\s*=\\s*([^;]+);`).exec(
+    source,
+  );
+  if (declared === null) {
+    problems.push(
+      `${file} no longer declares ${clientName}, so ${name} is no longer pinned to the program`,
+    );
+    continue;
+  }
+  const fromClient = declared[1].trim().replace(/n$/, "");
+  const fromIdl = String(idlConstants.get(name));
+  if (fromClient.replace(/_/g, "") !== fromIdl.replace(/_/g, "")) {
+    problems.push(`${name} is ${fromClient} in ${file} but the program declares ${fromIdl}`);
+  }
+}
+// The floor is not mirrored client side, since a client has no reason to send a
+// cooldown below the program's own default. It is checked against the program
+// source so the in process test cannot quietly be asserting a floor the program
+// no longer enforces.
+const constantsSource = await readFile(
+  join(repoRoot, "programs/crash-bankroll/src/constants.rs"),
+  "utf8",
+);
+// Underscores are allowed in the digits: Rust writes these as `90_000`, and a
+// plain `\d+` would fail to match and then report the constant as missing, which
+// sends a reader looking for a deletion that never happened.
+const minCooldown = /pub const MIN_WITHDRAWAL_COOLDOWN_SECONDS: i64 = ([\d_]+);/.exec(
+  constantsSource,
+);
+if (minCooldown === null) {
+  problems.push("MIN_WITHDRAWAL_COOLDOWN_SECONDS is no longer declared in the program's constants");
+} else {
+  // The underscores have to be stripped before Number(). `Number("90_000")` is
+  // NaN, and every comparison against NaN is false, so leaving them in turns this
+  // check into a permanent silent pass. That is the failure this whole script
+  // exists to prevent, introduced by the fix for the previous one.
+  const floor = Number(minCooldown[1].replace(/_/g, ""));
+  const ceiling = Number(idlConstants.get("WITHDRAWAL_COOLDOWN_SECONDS"));
+  if (Number.isNaN(floor) || Number.isNaN(ceiling)) {
+    problems.push(
+      `could not read the withdrawal cooldown bounds: floor ${minCooldown[1]}, default ${String(idlConstants.get("WITHDRAWAL_COOLDOWN_SECONDS"))}`,
+    );
+  } else if (floor >= ceiling) {
+    problems.push(
+      `MIN_WITHDRAWAL_COOLDOWN_SECONDS (${floor}) is not below WITHDRAWAL_COOLDOWN_SECONDS (${ceiling}), so the floor would reject every request`,
+    );
+  }
 }
 
 if (problems.length > 0) {
