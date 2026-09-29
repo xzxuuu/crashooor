@@ -29,10 +29,11 @@
     "smoke:local": "bash scripts/local-e2e.sh",
     "smoke:relayer": "bun run scripts/relayer-e2e.ts",
     "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets -- -D warnings",
+    "check:idl": "bun run scripts/check-idl.ts",
     "check:program": "bun run scripts/check-program.ts",
     "check:deploy": "bun run scripts/check-deploy.ts",
     "deploy:program": "bun run scripts/deploy-program.ts",
-    "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:program && bun run check:deploy",
+    "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:idl && bun run check:program && bun run check:deploy",
     "smoke:rehearsal": "SMOKE_PHASE=rehearsal bash scripts/local-e2e.sh",
     "check:secrets": "bun run scripts/check-no-keypairs.ts"
   },

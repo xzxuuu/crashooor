@@ -81,6 +81,58 @@ describe("program deployment", () => {
     expect(upgrade.programDataExemptLamports).toBe(650_240 + (size + 45) * 5080);
   });
 
+  test("sizes the upgrade buffer to the deployed program, not the artifact", async () => {
+    // The rent estimate prices a buffer of the deployed length. If the upload is
+    // sized any other way, the preflight and the transaction disagree, so the
+    // flag is passed explicitly instead of relying on the CLI's default.
+    const { path, address } = await keypairFile();
+    let deployArgs: string[] = [];
+    await deployProgram({
+      url: "devnet",
+      keypairPath: path,
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: address,
+      isUpgrade: true,
+      deployedLength: 546_000,
+      run: async (_command, args) => {
+        if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+        if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+        if (args.includes("deploy")) {
+          deployArgs = args;
+          return { code: 0, stdout: "Program loaded\n", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      verify: async () => ({ programId: address, dataLength: 546_000, upgradeAuthority: address }),
+    });
+    expect(deployArgs).toContain("--max-len");
+    expect(deployArgs[deployArgs.indexOf("--max-len") + 1]).toBe("546000");
+  });
+
+  test("does not pass --max-len on a fresh deploy", async () => {
+    const { path, address } = await keypairFile();
+    let deployArgs: string[] = [];
+    await deployProgram({
+      url: "devnet",
+      keypairPath: path,
+      programPath: "target/deploy/crash_bankroll.so",
+      programId: address,
+      run: async (_command, args) => {
+        if (args.includes("balance")) return { code: 0, stdout: "20 SOL\n", stderr: "" };
+        if (args[0] === "account") return { code: 1, stdout: "", stderr: "AccountNotFound" };
+        if (args.includes("deploy")) {
+          deployArgs = args;
+          return { code: 0, stdout: "Program loaded\n", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      verify: async () => ({ programId: address, dataLength: 458_088, upgradeAuthority: address }),
+    });
+    // A fresh deploy has no old program to fit inside, so constraining the buffer
+    // to a stale deployed length would be wrong.
+    expect(deployArgs).not.toContain("--max-len");
+  });
+
   test("rejects a deploy where the live code is not the uploaded artifact", async () => {
     // A ProgramData account never shrinks, so after a shrinking upgrade it is
     // larger than the new artifact. A "did it fit" check passes in that case even

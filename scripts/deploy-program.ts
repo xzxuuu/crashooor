@@ -250,12 +250,23 @@ export async function deployProgram(options: DeployOptions): Promise<{
     options.computeUnitPriceMicroLamports === undefined
       ? []
       : ["--with-compute-unit-price", String(options.computeUnitPriceMicroLamports)];
+  // Size the upload buffer explicitly rather than leaning on the CLI's default,
+  // which is "the length of the original deployed program". The rent estimate
+  // above is computed from `deployedLength`, and if the buffer were sized any
+  // other way the preflight would be pricing a different transaction from the one
+  // that runs. Passing it also means the two cannot silently disagree if the
+  // default ever changes.
+  const maxLen =
+    options.isUpgrade === true && options.deployedLength !== undefined
+      ? ["--max-len", String(options.deployedLength)]
+      : [];
   const upload = await run("solana", [
     "program",
     "deploy",
     "--url",
     options.url,
     ...priority,
+    ...maxLen,
     "--keypair",
     options.keypairPath,
     ...(options.feePayerPath ? ["--fee-payer", options.feePayerPath] : []),
