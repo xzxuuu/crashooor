@@ -389,9 +389,20 @@ export async function verifyDeployedProgram(
 export async function readDeployedProgramLength(
   url: string,
   programId: string,
+  keypairPath: string | undefined,
   run: Run = DEFAULT_RUN,
 ): Promise<number | null> {
-  const shown = await run("solana", ["program", "show", programId, "--url", url]);
+  // The keypair has to be passed explicitly. `solana program show` resolves the
+  // program data account through the configured signer, so without one it exits
+  // with "No default signer found" on any machine that has no ambient config,
+  // which is most CI and container images.
+  const shown = await run("solana", [
+    ...(keypairPath === undefined ? [] : ["--url", url, "--keypair", keypairPath]),
+    "program",
+    "show",
+    programId,
+    ...(keypairPath === undefined ? ["--url", url] : []),
+  ]);
   if (shown.code !== 0) return null;
   const length = shown.stdout.match(/^Data Length:\s*(\d+)/m)?.[1];
   return length === undefined ? null : Number.parseInt(length, 10);
@@ -416,7 +427,21 @@ if (import.meta.main) {
   // artifact. Detect both from the cluster instead of trusting a flag, since
   // assuming "fresh" when the program already exists demands rent the wallet may
   // not have, which is the failure we actually hit.
-  const deployed = await readDeployedProgramLength(url, programId);
+  const deployed = await readDeployedProgramLength(url, programId, keypairPath);
+  if (deployed === null) {
+    // Distinguish "not deployed" from "could not tell". Falling through to a fresh
+    // deploy on an unreadable answer silently asks for the higher rent and, worse,
+    // would then take the fresh path for a program that already exists. A program
+    // that genuinely is not deployed makes the CLI exit non-zero, so check whether
+    // the account exists at all before allowing that reading.
+    const probe = await DEFAULT_RUN("solana", ["account", programId, "--url", url]);
+    if (probe.code === 0) {
+      throw new DeployError(
+        "verify",
+        `${programId} exists on ${url} but its deployed length could not be read, so the upgrade path cannot be chosen safely. Refusing to guess, because treating it as a fresh deploy would ask for rent the upgrade does not need.\n${probe.stdout.trim()}`,
+      );
+    }
+  }
   const isUpgrade = deployed !== null;
   const rent = await estimateDeployRent(programPath, {
     isUpgrade,

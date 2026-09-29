@@ -213,22 +213,55 @@ describe("program deployment", () => {
     await expect(deployProgram({ ...shared })).rejects.toThrow("new program data account");
   });
 
+  test("passes the keypair to program show, which needs a signer", async () => {
+    // `solana program show` exits with "No default signer found" when no config
+    // exists, so on CI or in a container the length lookup would fail and the
+    // deploy would fall back to charging for a fresh one.
+    let seen: string[] = [];
+    await readDeployedProgramLength(
+      "devnet",
+      "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      "target/deploy/crash_bankroll-keypair.json",
+      async (_command, args) => {
+        seen = args;
+        return {
+          code: 0,
+          stdout: "Program Id: x\nData Length: 546000 bytes\n",
+          stderr: "",
+        };
+      },
+    );
+    expect(seen).toContain("--keypair");
+    expect(seen[seen.indexOf("--keypair") + 1]).toBe("target/deploy/crash_bankroll-keypair.json");
+    expect(seen).toContain("--url");
+  });
+
   test("detects an already deployed program so the upgrade path is used", async () => {
     // The CLI entry point derives isUpgrade from the cluster rather than a flag,
     // because assuming a fresh deploy when the program already exists demands
     // rent the wallet may not have. That is the failure we actually hit.
-    const deployed = await readDeployedProgramLength("devnet", "addr", async () => ({
-      code: 0,
-      stdout: "Program Id: addr\nData Length: 546000 (0x854d0) bytes\n",
-      stderr: "",
-    }));
+    const deployed = await readDeployedProgramLength(
+      "devnet",
+      "addr",
+      "target/deploy/crash_bankroll-keypair.json",
+      async () => ({
+        code: 0,
+        stdout: "Program Id: addr\nData Length: 546000 (0x854d0) bytes\n",
+        stderr: "",
+      }),
+    );
     expect(deployed).toBe(546_000);
 
-    const absent = await readDeployedProgramLength("devnet", "addr", async () => ({
-      code: 1,
-      stdout: "",
-      stderr: "Error: AccountNotFound",
-    }));
+    const absent = await readDeployedProgramLength(
+      "devnet",
+      "addr",
+      "target/deploy/crash_bankroll-keypair.json",
+      async () => ({
+        code: 1,
+        stdout: "",
+        stderr: "Error: AccountNotFound",
+      }),
+    );
     expect(absent).toBeNull();
   });
 
