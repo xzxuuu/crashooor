@@ -334,6 +334,22 @@ export async function verifyDeployedProgram(
   };
 }
 
+/**
+ * The live code length of an already deployed program, or null if nothing is
+ * deployed there. `solana program show` is authoritative about the ProgramData
+ * layout; the account data is the code plus a 77 byte header.
+ */
+export async function readDeployedProgramLength(
+  url: string,
+  programId: string,
+  run: Run = DEFAULT_RUN,
+): Promise<number | null> {
+  const shown = await run("solana", ["program", "show", programId, "--url", url]);
+  if (shown.code !== 0) return null;
+  const length = shown.stdout.match(/^Data Length:\s*(\d+)/m)?.[1];
+  return length === undefined ? null : Number.parseInt(length, 10);
+}
+
 if (import.meta.main) {
   const url = Bun.env.DEPLOY_URL ?? "devnet";
   const keypairPath = Bun.env.DEPLOY_KEYPAIR ?? "target/deploy/crash_bankroll-keypair.json";
@@ -347,9 +363,29 @@ if (import.meta.main) {
   if (!programId) {
     throw new DeployError("identity", "PROGRAM_ID could not be resolved");
   }
-  const rent = await estimateDeployRent(programPath);
+  // An upgrade reuses the existing program data account, so it needs no new
+  // program data rent, and the upload buffer is sized by the CLI's --max-len
+  // which defaults to the originally deployed length rather than the new
+  // artifact. Detect both from the cluster instead of trusting a flag, since
+  // assuming "fresh" when the program already exists demands rent the wallet may
+  // not have, which is the failure we actually hit.
+  const deployed = await readDeployedProgramLength(url, programId);
+  const isUpgrade = deployed !== null;
+  const rent = await estimateDeployRent(programPath, {
+    isUpgrade,
+    deployedLength: deployed ?? undefined,
+  });
+  const parts = [`${(rent.bufferLamports / 1e9).toFixed(3)} buffer`];
+  parts.push(
+    isUpgrade
+      ? "0 new program data (existing account)"
+      : `${(rent.programDataExemptLamports / 1e9).toFixed(3)} program data`,
+  );
+  if (isUpgrade) {
+    parts.push(`deployed length ${deployed}`);
+  }
   console.log(
-    `deploy:program ${programId} on ${url} peaks at ${(rent.peakLamports / 1e9).toFixed(3)} SOL of rent (${(rent.bufferLamports / 1e9).toFixed(3)} buffer + ${(rent.programDataLamports / 1e9).toFixed(3)} program data)`,
+    `deploy:program ${programId} on ${url} peaks at ${(rent.peakLamports / 1e9).toFixed(3)} SOL of rent (${parts.join(" + ")})`,
   );
   const computeUnitPriceMicroLamports = Bun.env.DEPLOY_COMPUTE_UNIT_PRICE
     ? Number(Bun.env.DEPLOY_COMPUTE_UNIT_PRICE)
@@ -366,6 +402,8 @@ if (import.meta.main) {
     programId,
     feePayerPath,
     computeUnitPriceMicroLamports,
+    isUpgrade,
+    deployedLength: deployed ?? undefined,
   });
   console.log(`deploy:program uploaded ${result.programId} signature ${result.signature}`);
   console.log(

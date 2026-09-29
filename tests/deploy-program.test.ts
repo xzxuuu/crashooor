@@ -7,6 +7,7 @@ import {
   DeployError,
   deployProgram,
   estimateDeployRent,
+  readDeployedProgramLength,
   readProgramKeypair,
 } from "../scripts/deploy-program";
 
@@ -67,6 +68,25 @@ describe("program deployment", () => {
     expect(upgrade.peakLamports).toBeLessThan(fresh.peakLamports);
     // The account still ends up needing exemption for the new code size.
     expect(upgrade.programDataExemptLamports).toBe((128 + size + 45) * (3480 * 2));
+  });
+
+  test("detects an already deployed program so the upgrade path is used", async () => {
+    // The CLI entry point derives isUpgrade from the cluster rather than a flag,
+    // because assuming a fresh deploy when the program already exists demands
+    // rent the wallet may not have. That is the failure we actually hit.
+    const deployed = await readDeployedProgramLength("devnet", "addr", async () => ({
+      code: 0,
+      stdout: "Program Id: addr\nData Length: 546000 (0x854d0) bytes\n",
+      stderr: "",
+    }));
+    expect(deployed).toBe(546_000);
+
+    const absent = await readDeployedProgramLength("devnet", "addr", async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "Error: AccountNotFound",
+    }));
+    expect(absent).toBeNull();
   });
 
   test("a fresh deploy is unaffected by the upgrade options", async () => {
