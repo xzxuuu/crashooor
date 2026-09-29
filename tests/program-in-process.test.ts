@@ -505,6 +505,132 @@ describe("release artifact in process", () => {
     expect(ok.errorText).toBeNull();
   });
 
+  test("a round nobody bet on finalizes straight to Completed and frees the house", async () => {
+    // complete_round exists to clear a Finalized round whose bets have all become
+    // terminal, and it is the only instruction that can. If a round with no bets
+    // left the house holding has_active_round, nothing could clear it, every later
+    // round would be refused with ActiveRoundMismatch, and the house would be stuck
+    // for good. finalize_round handles that case itself, so this pins it: a betless
+    // round is Completed on finalization and the house is free immediately.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+    const [roundPda] = await deriveGameRound(0n);
+    h.clock(START_SECONDS + ROUND_SECONDS);
+    await h.send([buildCloseBetting({ round: roundPda, roundId: 0n })]);
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS);
+    expect(
+      (
+        await h.send([
+          buildFinalizeRound({
+            house: h.house,
+            authority: h.authority,
+            round: roundPda,
+            roundId: 0n,
+            seed: SEED,
+          }),
+        ])
+      ).errorText,
+    ).toBeNull();
+
+    expect((decode(h.svm, roundPda) as { state: string }).state).toBe("Completed");
+    expect((decode(h.svm, h.house) as { hasActiveRound: boolean }).hasActiveRound).toBe(false);
+
+    // The next round is accepted, which is the property that actually matters.
+    expect((await commitRound(h, 1n, SEED_TWO)).errorText).toBeNull();
+    expect((decode(h.svm, h.house) as { activeRoundId: bigint }).activeRoundId).toBe(1n);
+  });
+
+  test("complete_round is idempotent and refuses a round with unsettled bets", async () => {
+    // The relayer can dispatch complete_round as a recovery step, so it has to be
+    // safe to call on a round that is already done, and it must not paper over a
+    // round that still has money in it.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+    const [roundPda] = await deriveGameRound(0n);
+    h.clock(START_SECONDS + ROUND_SECONDS);
+    await h.send([buildCloseBetting({ round: roundPda, roundId: 0n })]);
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS);
+    await h.send([
+      buildFinalizeRound({
+        house: h.house,
+        authority: h.authority,
+        round: roundPda,
+        roundId: 0n,
+        seed: SEED,
+      }),
+    ]);
+
+    // A betless round is already Completed, so this is the already-done case and it
+    // must succeed rather than throw, because a recovery job may repeat.
+    const first = await h.send([
+      buildCompleteRound({ house: h.house, authority: h.authority, round: roundPda, roundId: 0n }),
+    ]);
+    expect(first.errorText).toBeNull();
+    const second = await h.send([
+      buildCompleteRound({ house: h.house, authority: h.authority, round: roundPda, roundId: 0n }),
+    ]);
+    expect(second.errorText).toBeNull();
+
+    // With a bet still outstanding the round is Finalized and must not complete.
+    expect((await commitRound(h, 1n, SEED_TWO)).errorText).toBeNull();
+    const [round1] = await deriveGameRound(1n);
+    const player = await generateKeyPairSigner();
+    svmAirdrop(h.svm, player.address, 20n * 1_000_000_000n);
+    expect(
+      (
+        await h.send(
+          [
+            buildPlaceBet({
+              player,
+              house: h.house,
+              round: round1,
+              vault: h.vault,
+              hsol_mint: h.mint,
+              bet: (await deriveUserBet(1n, player.address))[0],
+              roundId: 1n,
+              stakeLamports: 100_000_000n,
+              autoCashoutBps: 20_000,
+            }),
+          ],
+          [player],
+        )
+      ).errorText,
+    ).toBeNull();
+    // Round 1 was committed at the current clock, so its window is relative to
+    // now rather than to START_SECONDS, and it was committed with SEED_TWO.
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS + 1n + ROUND_SECONDS + 1n);
+    await h.send([buildCloseBetting({ round: round1, roundId: 1n })]);
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS + 2n + ROUND_SECONDS);
+    await h.send([
+      buildFinalizeRound({
+        house: h.house,
+        authority: h.authority,
+        round: round1,
+        roundId: 1n,
+        seed: SEED_TWO,
+      }),
+    ]);
+    // A round with bets stops at AwaitingFinalization, which is the state
+    // complete_round refuses while money is still committed to it.
+    expect((decode(h.svm, round1) as { state: string }).state).toBe("AwaitingFinalization");
+
+    // Refused, and by the state guard rather than the bet check: a round with
+    // outstanding bets sits in AwaitingFinalization, so complete_round never gets
+    // far enough to look at them. Either way the round keeps its bets claimable,
+    // which is the property that matters here.
+    const refused = await h.send([
+      buildCompleteRound({ house: h.house, authority: h.authority, round: round1, roundId: 1n }),
+    ]);
+    expect(refused.ok).toBe(false);
+    expect(refused.errorName).toBe("InvalidStateTransition");
+    expect((decode(h.svm, round1) as { state: string }).state).toBe("AwaitingFinalization");
+    expect((decode(h.svm, h.house) as { hasActiveRound: boolean }).hasActiveRound).toBe(true);
+  });
+
   test("agrees with the reference implementation on the outcome", async () => {
     const h = await harness();
     await setUpHouse(h);
