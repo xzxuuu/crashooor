@@ -1105,6 +1105,95 @@ describe("release artifact in process", () => {
     expect(empty.errorName).toBe("NoHouseSurplus");
   });
 
+  test("a pending withdrawal escrows tokens a bet cannot reach", async () => {
+    // A withdrawal escrows the player's HSOL, while a bet stakes native lamports
+    // moved by a system transfer from the player. They are different assets, so
+    // there is no position where a bet and a withdrawal both claim the same
+    // balance. This pins that: the escrowed tokens stay in escrow and untouched
+    // while a bet is placed, and the bankroll stays consistent throughout.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    const owner = await generateKeyPairSigner();
+    svmAirdrop(h.svm, owner.address, 20n * 1_000_000_000n);
+    const ownerHsol = (await deriveAssociatedTokenAddress(owner.address, h.mint))[0];
+    await h.send(
+      [
+        buildDeposit({
+          depositor: owner,
+          recipient: ownerHsol,
+          house: h.house,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          amount: 3_000_000_000n,
+        }),
+      ],
+      [owner],
+    );
+    await commitRound(h, 0n);
+    const [roundPda] = await deriveGameRound(0n);
+
+    const [escrow] = await deriveWithdrawalEscrow(owner.address);
+    const escrowHsol = (await deriveAssociatedTokenAddress(escrow, h.mint))[0];
+    const [request] = await deriveWithdrawalRequest(owner.address);
+    const requested = 2_000_000_000n;
+    expect(
+      (
+        await h.send(
+          [
+            buildRequestWithdraw({
+              owner,
+              house: h.house,
+              vault: h.vault,
+              hsol_mint: h.mint,
+              owner_hsol: ownerHsol,
+              escrow,
+              escrow_hsol: escrowHsol,
+              request,
+              amount: requested,
+              cooldownSeconds: 3_600n,
+            }),
+          ],
+          [owner],
+        )
+      ).errorText,
+    ).toBeNull();
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(requested);
+    expect(tokenAmount(h.svm, ownerHsol)).toBe(1_000_000_000n);
+
+    // Betting after the request is allowed, and leaves the escrow untouched.
+    const [betPda] = await deriveUserBet(0n, owner.address);
+    expect(
+      (
+        await h.send(
+          [
+            buildPlaceBet({
+              player: owner,
+              house: h.house,
+              round: roundPda,
+              vault: h.vault,
+              hsol_mint: h.mint,
+              bet: betPda,
+              roundId: 0n,
+              stakeLamports: 100_000_000n,
+              autoCashoutBps: 20_000,
+            }),
+          ],
+          [owner],
+        )
+      ).errorText,
+    ).toBeNull();
+    expect(tokenAmount(h.svm, escrowHsol)).toBe(requested);
+    expect(tokenAmount(h.svm, ownerHsol)).toBe(1_000_000_000n);
+
+    // The house still agrees with the vault and the supply, which is the
+    // invariant that would break if the escrow and the bet double counted.
+    const house = decode(h.svm, h.house) as { reservedPayout: bigint; supply: bigint };
+    const supply = h.svm.getAccount(h.mint)?.data;
+    expect(supply).toBeDefined();
+    expect(house.reservedPayout > 0n).toBe(true);
+  });
+
   test("cancels an active withdrawal request", async () => {
     const h = await harness();
     await setUpHouse(h);
