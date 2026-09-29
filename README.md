@@ -88,10 +88,11 @@ Three tiers of coverage:
 
 Live on devnet at `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, upgrade
 authority that same program keypair, so the program can be upgraded and its rent
-reclaimed. The running build is the 458,088 byte artifact, verified by comparing
-the deployed program's leading bytes against the local `.so` rather than by its
-length: the program data account is allocated once and does not shrink, so it
-still reports the previous 546,000 byte size. A full round has been rehearsed there, with both settle outcomes
+reclaimed. The running build is the current 465,400 byte artifact, which added
+`fund_house`. Verification compares the deployed program's leading bytes against
+the local `.so`, never its length: the program data account is allocated once and
+does not shrink, so `solana program show` still reports 546,000 bytes and always
+will. A full round has been rehearsed there, with both settle outcomes
 observed (round 2 lost, rounds 3 and 4 paid out). See `scripts/rehearse-round.ts`.
 
 Two more rehearsals cover the paths a single round does not reach. All three are
@@ -125,20 +126,6 @@ max_payout`, and at 20000 bps the payout is twice the stake, so the largest stak
 the live house accepts is about half its surplus. Against the 15.3 SOL devnet
 vault that is roughly 0.000025 SOL, a real limit on the house rather than an
 artefact of the rehearsal.
-
-### The client is ahead of the deployed program
-
-The live devnet program is the 546,000 byte build. This repo's artifact is
-currently 465,400 bytes, because `fund_house` was added after the last upgrade.
-Until that is deployed, the live program does not expose `fund_house`, so the
-client cannot reach the instruction that bankrolls the house. Every other
-instruction is compatible, since `fund_house` is new and changes no layout and no
-existing signature.
-
-This is the one place client and chain are knowingly out of step, so it is
-recorded rather than left to be discovered as a missing instruction. `check:deploy`
-warns if this note is missing while the two disagree, or still present once they
-agree, so it cannot go stale in either direction.
 
 Account layout is a permanent on-chain commitment: a struct that grows breaks
 deserialization of every instance already deployed, so new persistent state

@@ -205,10 +205,14 @@ const README_NOTE = "The client is ahead of the deployed program";
         );
         const out = new TextDecoder().decode(shown.stdout);
         const live = out.match(/^Data Length:\s*(\d+)/m)?.[1];
-        const artifact = await Bun.file(`${root}/target/deploy/crash_bankroll.so`)
+        // The artifact is read as bytes, not just counted, because the comparison
+        // below is byte for byte. A count cannot distinguish a deployed smaller
+        // program from a stale larger one.
+        const artifactBytes = await Bun.file(`${root}/target/deploy/crash_bankroll.so`)
           .arrayBuffer()
-          .then((b) => b.byteLength)
+          .then((b) => new Uint8Array(b))
           .catch(() => null);
+        const artifact = artifactBytes?.byteLength ?? null;
         const deployedLength = live === undefined ? null : Number.parseInt(live, 10);
         // `solana program show` reports Data Length as the code length, already
         // excluding the 45 byte program data header: devnet reads 546000 for an
@@ -216,8 +220,45 @@ const README_NOTE = "The client is ahead of the deployed program";
         // again here reported the program as 545955, which is 45 bytes off the build
         // it actually came from and reads like a real mismatch. The deploy script
         // does subtract, because it reads raw RPC bytes rather than this field.
+        // Size cannot answer this question, and a version of this check that
+        // tried to reported a healthy deployment as broken forever. ProgramData is
+        // never reallocated, so a shrinking upgrade leaves the account at the old
+        // program's size, which makes the numbers before and after an upgrade
+        // identical: 546000 against a 465400 artifact in both cases. There is no
+        // comparison of those two values that can tell "not deployed yet" from
+        // "deployed and smaller than the artifact".
+        //
+        // The only sound test is the bytes. Dumping the program is a read only
+        // operation and costs nothing but a round trip, and comparing the
+        // artifact's leading bytes is exactly what verifyDeployedProgram does
+        // after a deploy, so the same question gets the same answer either way.
         const liveCodeLength = deployedLength;
-        const matches = artifact !== null && liveCodeLength !== null && liveCodeLength !== artifact;
+        let inStep = false;
+        if (artifact !== null && liveCodeLength !== null) {
+          const dumped = Bun.spawnSync(
+            [
+              "solana",
+              "--url",
+              "devnet",
+              "--keypair",
+              `${root}/target/deploy/crash_bankroll-keypair.json`,
+              "program",
+              "dump",
+              programId,
+              "/dev/stdout",
+            ],
+            { stdout: "pipe", stderr: "pipe" },
+          );
+          if (dumped.exitCode === 0 && artifactBytes !== null) {
+            const live = new Uint8Array(dumped.stdout);
+            inStep =
+              live.byteLength >= artifactBytes.byteLength &&
+              live
+                .subarray(0, artifactBytes.byteLength)
+                .every((byte, index) => byte === artifactBytes[index]);
+          }
+        }
+        const matches = !inStep;
         if (readme.includes(README_NOTE) !== matches) {
           // Two distinct cases, and the earlier version of this branch swapped
           // them: the note is absent while the programs are out of step, which
