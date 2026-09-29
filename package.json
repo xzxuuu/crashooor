@@ -34,6 +34,7 @@
     "check:deploy": "bun run scripts/check-deploy.ts",
     "deploy:program": "bun run scripts/deploy-program.ts",
     "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:idl && bun run check:program && bun run check:deploy",
+    "smoke:withdrawal-rehearsal": "bun run scripts/rehearse-withdrawal.ts",
     "smoke:rehearsal": "SMOKE_PHASE=rehearsal bash scripts/local-e2e.sh",
     "check:secrets": "bun run scripts/check-no-keypairs.ts"
   },

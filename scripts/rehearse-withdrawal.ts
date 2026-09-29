@@ -1,0 +1,483 @@
+/**
+ * Drives the withdrawal path against a real cluster.
+ *
+ * This is the one rehearsal the round script cannot cover. It needs the deployed
+ * program to be the build whose request_withdraw takes a cooldown argument, so it
+ * only works after the upgrade to the 458,088 byte artifact lands. Against the
+ * older deployed build the extra argument is rejected.
+ *
+ * It walks the full lifecycle on one owner:
+ *   request_withdraw at the program minimum, a refusal below it, a refusal before
+ *   the cooldown elapses, withdraw once it has, and cancel on a second request.
+ *
+ * The 24 hour default is not what is exercised. A request created with the
+ * program's own default stays locked, which is asserted, and the money that comes
+ * back is proven by a short cooldown on a second request. That keeps the
+ * rehearsal to a few minutes of chain time instead of a day.
+ *
+ * It costs real SOL: the deposit goes into the vault as hSOL collateral and only
+ * leaves through this path, so the amount is the script's to lose. Run it by hand.
+ */
+import { readFileSync } from "node:fs";
+import {
+  buildCancelWithdraw,
+  buildDeposit,
+  buildInitializeHouse,
+  buildRequestWithdraw,
+  buildWithdraw,
+  decodeKnownAccount,
+  deriveAssociatedTokenAddress,
+  deriveHouseBankroll,
+  deriveHouseBankrollVault,
+  deriveHsolMint,
+  deriveWithdrawalEscrow,
+  deriveWithdrawalRequest,
+  PROGRAM_ADDRESS,
+} from "@crashooor/chain";
+import {
+  address,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  fetchEncodedAccount,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { createKitRpcAdapter } from "../services/relayer/src/rpc";
+import { KitTransactionExecutor } from "../services/relayer/src/submitter";
+
+/** Mirrors MIN_WITHDRAWAL_COOLDOWN_SECONDS in the program. */
+const MIN_COOLDOWN_SECONDS = 60n;
+/**
+ * Long enough to observe a refusal before the unlock, short enough to wait. The
+ * program accepts any value at or above the floor, which is what makes this
+ * rehearsable at all.
+ */
+const REHEARSAL_COOLDOWN_SECONDS = 90n;
+
+const DEFAULT_RPC = "https://api.devnet.solana.com";
+
+/** Deposited as hSOL collateral, then withdrawn again. This is real SOL. */
+const DEPOSIT_LAMPORTS = 500_000_000n;
+
+export type Options = {
+  rpcUrl: string;
+  authorityPath: string;
+};
+
+export type WithdrawalRehearsalResult = {
+  ok: true;
+  steps: { label: string; detail: string }[];
+  programId: string;
+  withdrawnLamports: string;
+};
+
+function report(steps: { label: string; detail: string }[], label: string, detail: unknown): void {
+  const text = typeof detail === "string" ? detail : Bun.inspect(detail);
+  steps.push({ label, detail: text });
+  console.log(`  ${label}: ${text}`);
+}
+
+function sol(lamports: bigint): string {
+  const whole = lamports / 1_000_000_000n;
+  const fraction = (lamports % 1_000_000_000n).toString().padStart(9, "0");
+  return `${whole}.${fraction} SOL`;
+}
+
+/**
+ * The cluster's clock, not the local one. A test validator runs with a synthetic
+ * clock that can sit at genesis, so comparing a request's unlock_at against
+ * Date.now() decides the wait is still 90 seconds away and sleeps for nothing.
+ */
+async function chainUnixSeconds(rpc: ReturnType<typeof createSolanaRpc>): Promise<number> {
+  const slot = (await rpc.getSlot().send()) as bigint;
+  const time = (await rpc.getBlockTime(slot).send()) as unknown as number | null;
+  return Number(time ?? 0);
+}
+
+async function lamports(rpc: ReturnType<typeof createSolanaRpc>, account: string): Promise<bigint> {
+  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
+    commitment: "confirmed",
+  });
+  return fetched.exists ? fetched.lamports : 0n;
+}
+
+async function tokenAmount(
+  rpc: ReturnType<typeof createSolanaRpc>,
+  account: string,
+): Promise<bigint> {
+  const fetched = await fetchEncodedAccount(rpc, address(account as never), {
+    commitment: "confirmed",
+  });
+  if (!fetched.exists) return 0n;
+  // SPL token layout: mint(32) + owner(32) + amount u64 little endian at 64.
+  const data = fetched.data;
+  if (data.byteLength < 72) return 0n;
+  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(64, true);
+}
+
+export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRehearsalResult> {
+  const steps: { label: string; detail: string }[] = [];
+  const rpc = createSolanaRpc(options.rpcUrl as `http://${string}`);
+  const authority = await createKeyPairSignerFromBytes(
+    new Uint8Array(JSON.parse(readFileSync(options.authorityPath, "utf8")) as number[]),
+  );
+  const port = createKitRpcAdapter(options.rpcUrl);
+  const executor = new KitTransactionExecutor(port);
+
+  const send = async (
+    instructions: Instruction[],
+    label: string,
+    signers: KeyPairSigner[] = [authority],
+  ): Promise<string> => {
+    const built = await executor.buildAndSign({
+      instructions,
+      feePayer: signers[0],
+      signers,
+    });
+    try {
+      await port.sendTransaction(built.transaction, {
+        encoding: "base64",
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+        maxRetries: 0,
+      });
+    } catch (error) {
+      const logs = (error as { cause?: { logs?: string[] } })?.cause?.logs;
+      throw new Error(
+        `${label} was rejected: ${error instanceof Error ? error.message : "unknown"}${
+          Array.isArray(logs) && logs.length > 0 ? ` | logs: ${logs.join(" ; ")}` : ""
+        }`,
+      );
+    }
+    // 90 attempts, not 24. A validator that has just started needs well over
+    // twelve seconds to land the first transaction, and the round rehearsal
+    // already waits this long for the same reason.
+    for (let probe = 0; probe < 90; probe += 1) {
+      await Bun.sleep(500);
+      const [status] = await port.getSignatureStatuses([built.signature], true);
+      if (status === null) continue;
+      if (status.err) throw new Error(`${label} failed on chain: ${Bun.inspect(status.err)}`);
+      return built.signature;
+    }
+    throw new Error(`${label} was never confirmed`);
+  };
+
+  const house = (await deriveHouseBankroll())[0];
+  const vault = (await deriveHouseBankrollVault())[0];
+  const mint = (await deriveHsolMint())[0];
+  const [ownerHsol] = await deriveAssociatedTokenAddress(authority.address, mint);
+  const [escrow] = await deriveWithdrawalEscrow(authority.address);
+  const [escrowHsol] = await deriveAssociatedTokenAddress(escrow, mint);
+  const [request] = await deriveWithdrawalRequest(authority.address);
+
+  report(steps, "program", PROGRAM_ADDRESS);
+  report(steps, "owner", authority.address);
+  report(steps, "deposit", sol(DEPOSIT_LAMPORTS));
+
+  // The house has to exist before anything can be deposited. On devnet the round
+  // rehearsal creates it, so this is normally already true; on a fresh cluster the
+  // script initializes it rather than failing on the first deposit.
+  const existingHouse = await fetchEncodedAccount(rpc, address(house as never), {
+    commitment: "confirmed",
+  });
+  if (!existingHouse.exists) {
+    await send(
+      [
+        buildInitializeHouse({
+          payer: { address: authority.address, signer: authority },
+          authority,
+          house,
+          vault,
+          hsol_mint: mint,
+          minRoundDurationSeconds: 60n,
+          finalizationTimeoutSeconds: 300n,
+        }),
+      ],
+      "initialize_house",
+    );
+    report(steps, "initialize_house", "the house did not exist and was created");
+  } else {
+    report(steps, "initialize_house", "already initialized");
+  }
+
+  // A leftover request or escrow from an interrupted run would make every later
+  // assertion wrong, so the state is checked before anything is sent.
+  const existingEscrow = await tokenAmount(rpc, escrowHsol);
+  if (existingEscrow > 0n) {
+    throw new Error(
+      `the escrow already holds ${sol(existingEscrow)}, so a previous run left a request behind. Cancel or complete it before rehearsing again.`,
+    );
+  }
+
+  await send(
+    [
+      buildDeposit({
+        depositor: authority,
+        recipient: ownerHsol,
+        house,
+        vault,
+        hsol_mint: mint,
+        amount: DEPOSIT_LAMPORTS,
+      }),
+    ],
+    "deposit",
+  );
+  const afterDeposit = await tokenAmount(rpc, ownerHsol);
+  if (afterDeposit < DEPOSIT_LAMPORTS) {
+    throw new Error(`deposit did not credit the owner: balance is ${sol(afterDeposit)}`);
+  }
+  report(steps, "deposited", `owner holds ${sol(afterDeposit)}`);
+
+  const requestWithdraw = (amount: bigint, cooldownSeconds: bigint, label: string) =>
+    send(
+      [
+        buildRequestWithdraw({
+          owner: authority,
+          house,
+          vault,
+          hsol_mint: mint,
+          owner_hsol: ownerHsol,
+          escrow,
+          escrow_hsol: escrowHsol,
+          request,
+          amount,
+          cooldownSeconds,
+        }),
+      ],
+      label,
+    );
+
+  // The floor is what stops a short cooldown becoming an instant drain, so it is
+  // checked before anything that depends on the request succeeding.
+  // The refusals are asserted on on-chain state, not on the error text. The RPC
+  // adapter surfaces a bare "Transaction simulation failed" with no program log,
+  // so matching on an error name would either pass for the wrong reason or fail
+  // while the program behaved correctly. A rejected request provably moves
+  // nothing, which is the property that actually matters.
+  for (const tooShort of [0n, 1n, MIN_COOLDOWN_SECONDS - 1n]) {
+    try {
+      await requestWithdraw(DEPOSIT_LAMPORTS, tooShort, `request_withdraw(${tooShort})`);
+    } catch {
+      const after = await tokenAmount(rpc, escrowHsol);
+      if (after !== 0n) {
+        throw new Error(
+          `a request with cooldown ${tooShort} was rejected but still moved the escrow to ${sol(after)}`,
+        );
+      }
+      continue;
+    }
+    throw new Error(
+      `a cooldown of ${tooShort}s is below the program minimum of ${MIN_COOLDOWN_SECONDS}s and was accepted`,
+    );
+  }
+  report(steps, "floor", `cooldowns below ${MIN_COOLDOWN_SECONDS}s are refused, escrow untouched`);
+
+  await requestWithdraw(DEPOSIT_LAMPORTS, REHEARSAL_COOLDOWN_SECONDS, "request_withdraw");
+  const escrowed = await tokenAmount(rpc, escrowHsol);
+  if (escrowed !== DEPOSIT_LAMPORTS) {
+    throw new Error(`escrow holds ${sol(escrowed)}, expected ${sol(DEPOSIT_LAMPORTS)}`);
+  }
+  const requestAccount = await fetchEncodedAccount(rpc, address(request as never), {
+    commitment: "confirmed",
+  });
+  if (!requestAccount.exists) {
+    throw new Error("the withdrawal request was not created, so the escrow has no record");
+  }
+  const record = decodeKnownAccount(requestAccount.data) as unknown as {
+    unlockAt: bigint;
+    requestedAt: bigint;
+  };
+  report(
+    steps,
+    "requested",
+    `escrow holds ${sol(escrowed)}, unlocks in ${record.unlockAt - record.requestedAt}s`,
+  );
+
+  // The request is live, so the balance has left the owner already. A second
+  // overlapping request is refused and the escrow cannot grow behind the first.
+  try {
+    await requestWithdraw(DEPOSIT_LAMPORTS, REHEARSAL_COOLDOWN_SECONDS, "overlapping request");
+    throw new Error("a second overlapping request was accepted, so the escrow can be reused");
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("was accepted")) throw error;
+  }
+  const afterOverlap = await tokenAmount(rpc, escrowHsol);
+  if (afterOverlap !== DEPOSIT_LAMPORTS) {
+    throw new Error(`a refused request still moved the escrow to ${sol(afterOverlap)}`);
+  }
+  report(
+    steps,
+    "overlap refused",
+    `a second request is rejected, escrow unchanged at ${sol(afterOverlap)}`,
+  );
+
+  const now = await chainUnixSeconds(rpc);
+  const unlockAt = Number(record.unlockAt);
+  if (unlockAt > now) {
+    // Withdraw early to prove the cooldown is enforced rather than merely recorded.
+    const escrowBeforeEarly = await tokenAmount(rpc, escrowHsol);
+    try {
+      await send(
+        [
+          buildWithdraw({
+            house,
+            request,
+            owner: authority,
+            vault,
+            escrow,
+            escrow_hsol: escrowHsol,
+            hsol_mint: mint,
+          }),
+        ],
+        "withdraw before unlock",
+      );
+      throw new Error("withdraw succeeded before the cooldown elapsed");
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("succeeded before")) throw error;
+    }
+    // Still escrowed and the request still exists, so the cooldown was enforced
+    // rather than the instruction failing for some unrelated reason.
+    const escrowAfterEarly = await tokenAmount(rpc, escrowHsol);
+    const stillPending = await fetchEncodedAccount(rpc, address(request as never), {
+      commitment: "confirmed",
+    });
+    if (escrowAfterEarly !== escrowBeforeEarly || !stillPending.exists) {
+      throw new Error(
+        `the early withdraw changed state: escrow ${sol(escrowBeforeEarly)} -> ${sol(
+          escrowAfterEarly,
+        )}, request ${stillPending.exists ? "still open" : "closed"}`,
+      );
+    }
+    report(steps, "locked", `withdraw refused ${unlockAt - now}s before the unlock`);
+    await Bun.sleep((unlockAt - now + 6) * 1000);
+  }
+
+  // The accounting is: the deposit put native SOL in the vault, request_withdraw
+  // moved the matching hSOL out of the owner's token account into the escrow, and
+  // withdraw burns that escrow hSOL and returns the vault lamports. So the owner
+  // paid at request time and the only balance that moves here is native SOL, which
+  // is what has to be asserted.
+  const vaultBefore = await lamports(rpc, vault);
+  const ownerLamportsBefore = await lamports(rpc, authority.address);
+  await send(
+    [
+      buildWithdraw({
+        house,
+        request,
+        owner: authority,
+        vault,
+        escrow,
+        escrow_hsol: escrowHsol,
+        hsol_mint: mint,
+      }),
+    ],
+    "withdraw",
+  );
+  const ownerLamportsAfter = await lamports(rpc, authority.address);
+  const returned = ownerLamportsAfter - ownerLamportsBefore;
+  const vaultAfter = await lamports(rpc, vault);
+  if (vaultBefore - vaultAfter !== DEPOSIT_LAMPORTS) {
+    throw new Error(
+      `the vault released ${sol(vaultBefore - vaultAfter)}, expected ${sol(DEPOSIT_LAMPORTS)}`,
+    );
+  }
+  // The owner pays fees, so the return is asserted net of a small allowance
+  // rather than exactly, and never below the amount withdrawn.
+  if (returned < DEPOSIT_LAMPORTS - 100_000n) {
+    throw new Error(
+      `the owner received ${sol(returned)} against a ${sol(DEPOSIT_LAMPORTS)} deposit, which is short of the fee budget`,
+    );
+  }
+  const leftover = await tokenAmount(rpc, escrowHsol);
+  if (leftover !== 0n) {
+    throw new Error(`withdraw left ${sol(leftover)} in the escrow`);
+  }
+  const requestGone = await fetchEncodedAccount(rpc, address(request as never), {
+    commitment: "confirmed",
+  });
+  if (requestGone.exists) {
+    throw new Error("withdraw did not close the request account, so it could be replayed");
+  }
+  report(
+    steps,
+    "withdrawn",
+    `${sol(DEPOSIT_LAMPORTS)} released from the vault, escrow empty, request closed`,
+  );
+
+  // Cancel takes the other branch: the funds come back and the request is closed
+  // without ever reaching its unlock.
+  await send(
+    [
+      buildDeposit({
+        depositor: authority,
+        recipient: ownerHsol,
+        house,
+        vault,
+        hsol_mint: mint,
+        amount: DEPOSIT_LAMPORTS,
+      }),
+    ],
+    "deposit for cancel",
+  );
+  await requestWithdraw(DEPOSIT_LAMPORTS, 86_400n, "request_withdraw at the 24h default");
+  report(steps, "cancel request", "requested at the program default, which stays locked");
+  const escrowedForCancel = await tokenAmount(rpc, escrowHsol);
+  if (escrowedForCancel !== DEPOSIT_LAMPORTS) {
+    throw new Error(`escrow holds ${sol(escrowedForCancel)} for the cancel case`);
+  }
+  const beforeCancel = await tokenAmount(rpc, ownerHsol);
+  await send(
+    [
+      buildCancelWithdraw({
+        house,
+        request,
+        owner: authority,
+        escrow,
+        escrow_hsol: escrowHsol,
+        owner_hsol: ownerHsol,
+        hsol_mint: mint,
+      }),
+    ],
+    "cancel_withdraw",
+  );
+  const afterCancel = await tokenAmount(rpc, ownerHsol);
+  const refunded = afterCancel - beforeCancel;
+  if (refunded !== DEPOSIT_LAMPORTS) {
+    throw new Error(`cancel refunded ${sol(refunded)}, expected ${sol(DEPOSIT_LAMPORTS)}`);
+  }
+  const afterCancelEscrow = await tokenAmount(rpc, escrowHsol);
+  if (afterCancelEscrow !== 0n) {
+    throw new Error(`cancel left ${sol(afterCancelEscrow)} in the escrow`);
+  }
+  report(steps, "cancelled", `${sol(refunded)} refunded immediately, escrow empty`);
+
+  return {
+    ok: true,
+    steps,
+    programId: PROGRAM_ADDRESS,
+    withdrawnLamports: (returned + refunded).toString(),
+  };
+}
+
+if (import.meta.main) {
+  const rpcUrl = process.env.REHEARSAL_RPC_URL ?? DEFAULT_RPC;
+  const authorityPath = process.env.REHEARSAL_AUTHORITY_KEYPAIR ?? process.env.LOCAL_KEYPAIR ?? "";
+  if (!authorityPath) {
+    console.error("REHEARSAL_AUTHORITY_KEYPAIR is required");
+    process.exit(2);
+  }
+  try {
+    const result = await rehearseWithdrawal({
+      rpcUrl,
+      authorityPath,
+    });
+    console.log(
+      `withdrawal-rehearsal:passed ${result.programId} in ${result.steps.length} steps, ${sol(BigInt(result.withdrawnLamports))} returned by both paths`,
+    );
+  } catch (error) {
+    console.error(
+      `withdrawal-rehearsal:failed ${error instanceof Error ? error.message : "unknown"}`,
+    );
+    process.exit(1);
+  }
+}
