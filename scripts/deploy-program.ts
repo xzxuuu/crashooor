@@ -275,8 +275,11 @@ export async function deployProgram(options: DeployOptions): Promise<{
   if (upload.code !== 0) {
     const detail = upload.stderr.trim() || upload.stdout.trim();
     // A failed upload leaves a rent funded buffer behind. It is reclaimable, and
-    // on a failed write the buffer's authority is the fee payer, so say so rather
-    // than leaving the operator to discover it and assume the SOL is gone.
+    // the exact command matters: the buffer's authority is the program keypair,
+    // not the fee payer, because the loader signs the buffer with the program's
+    // key. Getting that wrong makes the CLI refuse with an authority mismatch, and
+    // a recipient-only close fails differently again because the program keypair
+    // account holds no lamports to pay the transaction fee.
     const abandoned = upload.stderr.match(
       /solana program close ([1-9A-HJ-NP-Za-km-z]{32,44})/,
     )?.[1];
@@ -284,7 +287,7 @@ export async function deployProgram(options: DeployOptions): Promise<{
       "upload",
       abandoned === undefined
         ? detail
-        : `${detail}\n\nThe upload buffer ${abandoned} is holding rent. Reclaim it with:\n  solana program close ${abandoned} --recipient <FEE_PAYER> --keypair <FEE_PAYER> --url ${options.url}\n(a failed write leaves the fee payer as the buffer authority, so no --authority is needed)`,
+        : `${detail}\n\nThe upload buffer ${abandoned} is holding rent. Reclaim it with:\n  solana program close ${abandoned} \\\n    --recipient <FEE_PAYER> \\\n    --authority ${options.keypairPath} \\\n    --keypair ${options.feePayerPath ?? options.keypairPath} \\\n    --url ${options.url}\nThe buffer's authority is the program keypair, not the fee payer. --keypair only pays the transaction fee, so it can be a different account.`,
     );
   }
   const signature = upload.stdout.trim().split("\n").pop() ?? "";
