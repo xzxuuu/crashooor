@@ -282,7 +282,9 @@ fn require_positive(value: u64) -> Result<()> {
 mod tests {
     use {
         super::*,
-        crate::constants::{CHAIN_DOMAIN, WITHDRAWAL_COOLDOWN_SECONDS},
+        crate::constants::{
+            CHAIN_DOMAIN, MIN_WITHDRAWAL_COOLDOWN_SECONDS, WITHDRAWAL_COOLDOWN_SECONDS,
+        },
     };
 
     #[test]
@@ -450,6 +452,16 @@ mod tests {
         let requested_at = 1_700_000_000i64;
         let unlock_at = requested_at + WITHDRAWAL_COOLDOWN_SECONDS;
         assert_eq!(unlock_at - requested_at, 86_400);
+    }
+
+    #[test]
+    fn the_withdrawal_cooldown_floor_is_enforced_by_the_constant() {
+        // request_withdraw rejects anything below this, which is what stops a
+        // shortened cooldown from becoming an instant drain. Pinned here because
+        // the in-process tests exercise the instruction, not the constant.
+        assert!(MIN_WITHDRAWAL_COOLDOWN_SECONDS >= 60);
+        assert!(MIN_WITHDRAWAL_COOLDOWN_SECONDS < WITHDRAWAL_COOLDOWN_SECONDS);
+        assert_eq!(WITHDRAWAL_COOLDOWN_SECONDS, 86_400);
     }
 
     #[test]
