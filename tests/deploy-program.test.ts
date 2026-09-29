@@ -133,6 +133,54 @@ describe("program deployment", () => {
     expect(deployArgs).not.toContain("--max-len");
   });
 
+  test("accepts a shrinking upgrade by comparing bytes, not account length", async () => {
+    // The real upgrade to the 458,088 byte artifact: the ProgramData account stays
+    // 546,045 bytes because it never shrinks, so a length check reports a
+    // successful deploy as a mismatch. The loader writes the new ELF over the
+    // start of the code region, so comparing the artifact's leading bytes is what
+    // identifies the running program.
+    const originalFetch = globalThis.fetch;
+    const artifact = new Uint8Array(4096);
+    artifact.set([0x7f, 0x45, 0x4c, 0x46]); // a plausible ELF magic
+    // Mirror the account layout: 45 byte header, then the code region.
+    const accountBytes = new Uint8Array(45 + 546_000);
+    accountBytes.set(artifact, 45);
+    let call = 0;
+    globalThis.fetch = (async () => {
+      call += 1;
+      const size = call === 1 ? 36 : accountBytes.byteLength;
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            value: {
+              executable: true,
+              data: [
+                call === 1
+                  ? Buffer.alloc(size).toString("base64")
+                  : Buffer.from(accountBytes).toString("base64"),
+                "base64",
+              ],
+            },
+          },
+        }),
+      );
+    }) as unknown as typeof globalThis.fetch;
+    try {
+      const verified = await verifyDeployedProgram(
+        "https://api.devnet.solana.com",
+        PROGRAM_ID,
+        artifact.byteLength,
+        { artifact },
+      );
+      // The account is far larger than the artifact, which used to be the failure.
+      expect(verified.dataLength).toBe(546_045);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("rejects a deploy where the live code is not the uploaded artifact", async () => {
     // A ProgramData account never shrinks, so after a shrinking upgrade it is
     // larger than the new artifact. A "did it fit" check passes in that case even

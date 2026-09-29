@@ -292,11 +292,14 @@ export async function deployProgram(options: DeployOptions): Promise<{
   }
   const signature = upload.stdout.trim().split("\n").pop() ?? "";
 
+  // The artifact bytes are handed to the verifier so it can compare the live code
+  // rather than the account length. A shrinking upgrade leaves the account at the
+  // old size, so a length comparison reports a correct deploy as a mismatch.
   const live = await verify(options.url, options.programId, expectedDataLength, {
     run,
     keypairPath: options.keypairPath,
+    artifact: new Uint8Array(await readFile(options.programPath)),
   });
-  void expectedDataLength;
   return {
     programId: options.programId,
     signature,
@@ -310,9 +313,10 @@ export async function verifyDeployedProgram(
   url: string,
   programId: string,
   expectedDataLength: number,
-  options: { run?: typeof DEFAULT_RUN; keypairPath?: string } = {},
+  options: { run?: typeof DEFAULT_RUN; keypairPath?: string; artifact?: Uint8Array } = {},
 ): Promise<DeployVerification> {
   const endpoint = resolveClusterUrl(url);
+  const expectedArtifact = options.artifact;
   const rpc = createSolanaRpc(endpoint as `http://${string}`);
   const account = await fetchEncodedAccount(rpc, address(programId), { commitment: "confirmed" });
   if (!account.exists) {
@@ -341,11 +345,32 @@ export async function verifyDeployedProgram(
   // is still larger than the new artifact and a "did it fit" check passes even
   // if the loader never replaced the code. Compare the live code length and
   // reject a mismatch in either direction.
-  const liveCodeLength = dataAccount.data.byteLength - PROGRAM_DATA_OVERHEAD_BYTES;
-  if (liveCodeLength !== expectedDataLength) {
+  // The account is allocated once and never shrinks, so after a shrinking upgrade
+  // its length still reflects the old, larger build and cannot be compared to the
+  // artifact. What identifies the code is its bytes: the loader writes the new ELF
+  // over the start of the code region and leaves the tail of the old one behind.
+  // Comparing the artifact's own length of leading bytes is therefore the check
+  // that works for both a growing and a shrinking deploy.
+  if (expectedArtifact !== undefined) {
+    const liveCode = dataAccount.data.subarray(PROGRAM_DATA_OVERHEAD_BYTES);
+    const candidate = liveCode.subarray(0, expectedArtifact.byteLength);
+    let mismatch = -1;
+    for (let i = 0; i < expectedArtifact.byteLength; i += 1) {
+      if (candidate[i] !== expectedArtifact[i]) {
+        mismatch = i;
+        break;
+      }
+    }
+    if (mismatch !== -1) {
+      throw new DeployError(
+        "verify",
+        `the live code differs from the artifact at byte ${mismatch} of ${expectedArtifact.byteLength}. The account is ${dataAccount.data.byteLength} bytes, which a shrinking upgrade does not shrink, so the old build may still be running.`,
+      );
+    }
+  } else if (dataAccount.data.byteLength - PROGRAM_DATA_OVERHEAD_BYTES !== expectedDataLength) {
     throw new DeployError(
       "verify",
-      `the live code is ${liveCodeLength} bytes but the artifact is ${expectedDataLength}. The account is ${dataAccount.data.byteLength} bytes, which a shrinking upgrade does not shrink, so this means the deployed program is not the artifact that was just uploaded.`,
+      `the live code is ${dataAccount.data.byteLength - PROGRAM_DATA_OVERHEAD_BYTES} bytes but the artifact is ${expectedDataLength}`,
     );
   }
   // The upgrade authority lives in the loader's ProgramData header. Its exact
