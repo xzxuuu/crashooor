@@ -510,7 +510,11 @@ if (import.meta.main) {
     `deploy:program verified ${result.dataLength} bytes of live program data, upgrade authority ${result.authority}`,
   );
   if (feePayerPath) {
-    const rpc = createSolanaRpc(url as `http://${string}`);
+    // resolveClusterUrl, not url: the CLI entry point passes the cluster alias
+    // through verbatim, and createSolanaRpc needs a real URL. The verification
+    // above already resolved it, so this line threw ERR_INVALID_URL only after a
+    // deploy that had already landed and been verified.
+    const rpc = createSolanaRpc(resolveClusterUrl(url) as `http://${string}`);
     const feePayerAddress = await readProgramKeypair(feePayerPath);
     const remaining = await rpc.getBalance(address(feePayerAddress)).send();
     console.log(
