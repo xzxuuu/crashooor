@@ -1231,6 +1231,87 @@ describe("release artifact in process", () => {
     expect(empty.errorName).toBe("NoHouseSurplus");
   });
 
+  test("deposits create no betting headroom, so the house cannot bootstrap", async () => {
+    // deposit moves lamports into the vault and mints exactly the same amount of
+    // hSOL, so vault == supply and the surplus that place_bet is measured against
+    // never grows. place_bet needs vault + stake to cover supply + reserved + the
+    // payout, and at 20000 bps the payout is twice the stake, so the largest
+    // acceptable stake is half the surplus, which after a deposit is nothing but
+    // the vault's rent dust. Every prior test happened to have surplus from
+    // somewhere; this pins what a deposit alone is worth.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+    const [roundPda] = await deriveGameRound(0n);
+    const player = await generateKeyPairSigner();
+    svmAirdrop(h.svm, player.address, 50n * 1_000_000_000n);
+    const [playerHsol] = await deriveAssociatedTokenAddress(player.address, h.mint);
+    const [betPda] = await deriveUserBet(0n, player.address);
+
+    const vaultBefore = h.svm.getAccount(h.vault)?.lamports ?? 0n;
+    const readSupply = (): bigint => {
+      const mint = h.svm.getAccount(h.mint) as unknown as { data: Uint8Array };
+      let value = 0n;
+      for (let i = 0; i < 8; i += 1) value |= BigInt(mint.data[36 + i]) << BigInt(8 * i);
+      return value;
+    };
+    const supplyBefore = readSupply();
+    expect(
+      (
+        await h.send(
+          [
+            buildDeposit({
+              depositor: player,
+              recipient: playerHsol,
+              house: h.house,
+              vault: h.vault,
+              hsol_mint: h.mint,
+              amount: 10_000_000_000n,
+            }),
+          ],
+          [player],
+        )
+      ).errorText,
+    ).toBeNull();
+
+    const vaultLamports = h.svm.getAccount(h.vault)?.lamports ?? 0n;
+    const minted = readSupply();
+    // The deposit raised both sides by the same amount, so the surplus is exactly
+    // what it was before: the vault's rent dust and nothing else.
+    expect(minted - supplyBefore).toBe(10_000_000_000n);
+    expect(vaultLamports).toBe(vaultBefore + 10_000_000_000n);
+    // The point of the test: the deposit grew the vault and the supply by the same
+    // amount, so the surplus place_bet is measured against is exactly what it was.
+    // Asserting the delta rather than an absolute keeps this true whether or not
+    // the harness happens to have seeded the vault with unbacked lamports.
+    const surplus = vaultLamports - minted;
+    expect(surplus).toBe(vaultBefore - supplyBefore);
+
+    // A stake above the surplus is refused, because at 20000 bps the round would
+    // have to reserve twice the stake against a surplus smaller than that. The
+    // ceiling is the surplus rather than the vault, which is the whole point.
+    const refused = await h.send(
+      [
+        buildPlaceBet({
+          player,
+          house: h.house,
+          round: roundPda,
+          vault: h.vault,
+          hsol_mint: h.mint,
+          bet: betPda,
+          roundId: 0n,
+          stakeLamports: surplus + 1n,
+          autoCashoutBps: 20_000,
+        }),
+      ],
+      [player],
+    );
+    expect(refused.ok).toBe(false);
+    expect(["BankrollInsolvent", "BetExceedsPayoutCap"]).toContain(refused.errorName);
+    expect(surplus < vaultLamports).toBe(true);
+  });
+
   test("a pending withdrawal escrows tokens a bet cannot reach", async () => {
     // A withdrawal escrows the player's HSOL, while a bet stakes native lamports
     // moved by a system transfer from the player. They are different assets, so

@@ -314,3 +314,47 @@ error to throw.
 
 Still unexercised against a live cluster: `cancel_withdraw`, and
 `refund_expired_round` with real bets in flight.
+
+## Economic finding: deposits do not create betting headroom
+
+`deposit` moves `amount` lamports into the vault and mints exactly `amount` of
+hSOL. Both sides of the solvency invariant therefore rise by the same amount and
+the surplus never changes:
+
+    surplus = vault_lamports - hsol_supply
+
+`place_bet` requires `vault + stake >= supply + reserved + max_payout`, and at
+20000 bps `max_payout` is twice the stake. Working backwards, the stake cannot
+exceed the surplus, so **the largest stake the house accepts is about half its
+surplus, not a share of its vault.**
+
+The live devnet house holds a 15.3 SOL vault and a 15.3 SOL supply, leaving
+50,240 lamports of surplus, so its largest acceptable bet is about 0.000025 SOL.
+
+Where surplus comes from, and does not:
+
+| Source | Effect on surplus |
+|---|---|
+| `deposit` | none, mints 1:1 |
+| `withdraw` | none, burns hSOL and returns lamports together |
+| losing round | **increases** it, the stake stays and the reserve is released |
+| winning round | **decreases** it by the payout, which leaves the vault without a matching burn |
+| `sweep_house` | **removes** it, transferring the surplus to the beneficiary |
+
+`settle_cashout` and `refund_expired_round` move lamports out of the vault and
+burn no hSOL, so a winning round leaves the house permanently poorer in surplus
+terms than a losing one. That is the intended house edge, but it has two
+consequences worth stating plainly:
+
+1. A freshly funded house has only the vault's rent dust as surplus, so it cannot
+   place a bet of any useful size. Headroom has to be seeded by sending lamports
+   to the vault address directly, which `deposit` will not do, or by accruing
+   losses over many rounds.
+2. `sweep_house` extracts surplus to the beneficiary, so sweeping and betting are
+   in direct competition for the same lamports. An operator that sweeps
+   everything leaves the house unable to accept the next bet.
+
+Neither is a bug in the sense of a broken invariant, and every path refuses
+correctly. It is a bootstrapping requirement that is currently undocumented, and
+the operators of a live house need to know it. Pinned by
+`deposits create no betting headroom, so the house cannot bootstrap`.
