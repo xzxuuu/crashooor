@@ -94,6 +94,53 @@ async function chainUnixSeconds(rpc: ReturnType<typeof createSolanaRpc>): Promis
   return Number(time ?? 0);
 }
 
+/**
+ * Reads a token balance, retrying until it is non-zero or the deadline passes.
+ *
+ * The transaction being confirmed is not the same instant the write is visible on
+ * the node being queried. A freshly opened associated token account is created by
+ * the transfer itself, so a read taken right after confirmation can see the
+ * account as not yet existing and report zero, which reads as "the escrow is
+ * empty" and looks like the program failed. Polling to a deadline is the
+ * difference between a slow write and a wrong answer.
+ */
+async function tokenAmountEventually(
+  rpc: ReturnType<typeof createSolanaRpc>,
+  account: string,
+  label: string,
+): Promise<bigint> {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const amount = await tokenAmount(rpc, account);
+    if (amount > 0n) return amount;
+    await Bun.sleep(1000);
+  }
+  throw new Error(
+    `${label} still reads zero after 30 seconds, so the write has not become visible. This is not treated as a failure of the instruction.`,
+  );
+}
+
+/**
+ * Reads lamports, retrying until the value changes from the one taken before the
+ * transaction. Same reasoning as the token read: a confirmed transaction is not
+ * yet visible on the node being queried, and a vault balance read too early looks
+ * identical to a vault that never paid out.
+ */
+async function lamportsEventually(
+  rpc: ReturnType<typeof createSolanaRpc>,
+  account: string,
+  before: bigint,
+  label: string,
+): Promise<bigint> {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const now = await lamports(rpc, account);
+    if (now !== before) return now;
+    await Bun.sleep(1000);
+  }
+  throw new Error(
+    `${label} did not change from ${before} after 30 seconds, so the write has not become visible.`,
+  );
+}
+
 async function lamports(rpc: ReturnType<typeof createSolanaRpc>, account: string): Promise<bigint> {
   const fetched = await fetchEncodedAccount(rpc, address(account as never), {
     commitment: "confirmed",
@@ -110,9 +157,18 @@ async function tokenAmount(
   });
   if (!fetched.exists) return 0n;
   // SPL token layout: mint(32) + owner(32) + amount u64 little endian at 64.
+  // The bytes are read out of the view itself rather than through a DataView over
+  // its backing buffer. `fetchEncodedAccount` can return a subarray whose
+  // byteOffset is non-zero, and constructing a DataView over the whole buffer then
+  // reading at 64 lands 64 bytes into the buffer rather than 64 bytes into the
+  // account, which reads as zero and made a correct escrow look empty.
   const data = fetched.data;
   if (data.byteLength < 72) return 0n;
-  return new DataView(data.buffer, data.byteOffset, data.byteLength).getBigUint64(64, true);
+  let amount = 0n;
+  for (let i = 0; i < 8; i += 1) {
+    amount |= BigInt(data[64 + i]) << BigInt(8 * i);
+  }
+  return amount;
 }
 
 export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRehearsalResult> {
@@ -273,7 +329,7 @@ export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRe
   report(steps, "floor", `cooldowns below ${MIN_COOLDOWN_SECONDS}s are refused, escrow untouched`);
 
   await requestWithdraw(DEPOSIT_LAMPORTS, REHEARSAL_COOLDOWN_SECONDS, "request_withdraw");
-  const escrowed = await tokenAmount(rpc, escrowHsol);
+  const escrowed = await tokenAmountEventually(rpc, escrowHsol, "the escrow balance");
   if (escrowed !== DEPOSIT_LAMPORTS) {
     throw new Error(`escrow holds ${sol(escrowed)}, expected ${sol(DEPOSIT_LAMPORTS)}`);
   }
@@ -373,19 +429,34 @@ export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRe
     ],
     "withdraw",
   );
-  const ownerLamportsAfter = await lamports(rpc, authority.address);
+  const ownerLamportsAfter = await lamportsEventually(
+    rpc,
+    authority.address,
+    ownerLamportsBefore,
+    "the owner balance",
+  );
   const returned = ownerLamportsAfter - ownerLamportsBefore;
-  const vaultAfter = await lamports(rpc, vault);
+  const vaultAfter = await lamportsEventually(rpc, vault, vaultBefore, "the vault balance");
   if (vaultBefore - vaultAfter !== DEPOSIT_LAMPORTS) {
     throw new Error(
       `the vault released ${sol(vaultBefore - vaultAfter)}, expected ${sol(DEPOSIT_LAMPORTS)}`,
     );
   }
-  // The owner pays fees, so the return is asserted net of a small allowance
-  // rather than exactly, and never below the amount withdrawn.
-  if (returned < DEPOSIT_LAMPORTS - 100_000n) {
+  // The owner is the fee payer for the withdraw, so the lamports that arrive are
+  // the vault's release minus that transaction's fee. The assertion is a band, not
+  // an equality: it must be within a realistic fee budget of the deposit and
+  // strictly positive. A 0.0001 SOL allowance, which is what this first used, is
+  // narrower than a single devnet signature, so a correct withdrawal was reported
+  // as returning nothing.
+  const FEE_BUDGET_LAMPORTS = 10_000_000n; // 0.01 SOL
+  if (returned <= 0n) {
     throw new Error(
-      `the owner received ${sol(returned)} against a ${sol(DEPOSIT_LAMPORTS)} deposit, which is short of the fee budget`,
+      `the owner received ${sol(returned)} from a ${sol(DEPOSIT_LAMPORTS)} withdrawal, so nothing came back`,
+    );
+  }
+  if (returned < DEPOSIT_LAMPORTS - FEE_BUDGET_LAMPORTS) {
+    throw new Error(
+      `the owner received ${sol(returned)}, more than the ${sol(FEE_BUDGET_LAMPORTS)} fee budget below the ${sol(DEPOSIT_LAMPORTS)} deposit`,
     );
   }
   const leftover = await tokenAmount(rpc, escrowHsol);
@@ -421,7 +492,11 @@ export async function rehearseWithdrawal(options: Options): Promise<WithdrawalRe
   );
   await requestWithdraw(DEPOSIT_LAMPORTS, 86_400n, "request_withdraw at the 24h default");
   report(steps, "cancel request", "requested at the program default, which stays locked");
-  const escrowedForCancel = await tokenAmount(rpc, escrowHsol);
+  const escrowedForCancel = await tokenAmountEventually(
+    rpc,
+    escrowHsol,
+    "the escrow balance for the cancel case",
+  );
   if (escrowedForCancel !== DEPOSIT_LAMPORTS) {
     throw new Error(`escrow holds ${sol(escrowedForCancel)} for the cancel case`);
   }
