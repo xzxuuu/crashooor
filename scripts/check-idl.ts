@@ -44,8 +44,10 @@ type Instruction = { name: string; args: string[] };
  */
 function readProgramInstructions(source: string): Instruction[] {
   const found: Instruction[] = [];
+  // `Context<X>` and `Context<'info, X>` are both emitted by Anchor depending on
+  // version, so the lifetime is matched optionally rather than assumed away.
   const entry =
-    /pub fn (\w+)\(\s*ctx: Context<\w+>\s*(?:,\s*([\s\S]*?))?\)\s*->\s*Result<[^>]*>\s*\{/g;
+    /pub fn (\w+)\(\s*ctx: Context<\s*(?:'[a-z_]+\s*,\s*)?\w+\s*>\s*(?:,\s*([\s\S]*?))?\)\s*->\s*Result<[^>]*>\s*\{/g;
   for (const match of source.matchAll(entry)) {
     const [, name, tail] = match;
     if (tail === undefined) {
@@ -77,6 +79,14 @@ function readProgramInstructions(source: string): Instruction[] {
 }
 
 const source = await readFile(libPath, "utf8");
+
+// The parser below is a regex, not an Anchor-aware one, and a regex can stop
+// matching without ever failing loudly: it would then quietly compare a subset of
+// the entry points and declare success. Counting every `pub fn` in lib.rs
+// independently and requiring the parsed count to equal it turns that class of
+// regression into an error. A `Context<'info, X>` arg, the syntax newer Anchor
+// emits, is the concrete case that motivated this.
+const pubFnCount = (source.match(/\bpub fn \w+/g) ?? []).length;
 const idl = JSON.parse(await readFile(idlPath, "utf8")) as Idl;
 const program = readProgramInstructions(source);
 
@@ -84,6 +94,11 @@ const problems: string[] = [];
 
 if (program.length === 0) {
   throw new Error(`no instructions parsed out of ${libPath}; the parser needs updating`);
+}
+if (program.length !== pubFnCount) {
+  throw new Error(
+    `parsed ${program.length} entry points out of ${pubFnCount} pub fn in lib.rs. The parser has stopped matching something, so the IDL comparison below would be checking a subset and reporting success. Widen the Context pattern in this script rather than trusting the result.`,
+  );
 }
 
 const idlInstructions = new Map(
