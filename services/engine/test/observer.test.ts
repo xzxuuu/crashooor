@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { DecodedGameRound, DecodedHouseBankroll, DecodedUserBet } from "@crashooor/chain";
-import { chainLeafHash } from "@crashooor/protocol/crypto";
+import { chainLeafHash, seedCommitment } from "@crashooor/protocol/crypto";
 import type { Address } from "@solana/kit";
 import {
   type ChainView,
@@ -11,6 +11,7 @@ import {
   type RelayIntent,
   type SeedCandidate,
 } from "../src/observer";
+import { ChainReconciler } from "../src/reconciler";
 
 const PLAYER_A = "C8cGhS5iox7HAGMQFjcw4zMeD8xY1w7Us3qKh9rGkief";
 const PLAYER_B = "BZn6YL4Xc3ES82KfwnuRic1F1AyZQNHHFWcnpoEMuK95";
@@ -117,7 +118,9 @@ function seedFor(roundState: DecodedGameRound, startIndex = 0n): SeedCandidate {
     leafCount: 2n,
     depth: 1,
     root: roundState.merkleRoot,
-    commitment: chainLeafHash(preimage),
+    // A round stores sha256(seed) as its seed commitment. The merkle leaf hash is
+    // what the chain wraps that commitment in, and it is a different value.
+    commitment: seedCommitment(preimage),
     preimage,
     proof: [new Uint8Array(32).fill(2)],
     bettingDurationSeconds: 30n,
@@ -259,7 +262,8 @@ describe("intent materialization", () => {
     const preimage = new Uint8Array(32).fill(5);
     const target = round({
       state: "AwaitingFinalization",
-      seedCommitment: chainLeafHash(preimage),
+      // The commitment a round stores: sha256 of the seed.
+      seedCommitment: seedCommitment(preimage),
     });
     const candidate = seedFor(target);
     const intent = await materializeIntent(
@@ -269,6 +273,29 @@ describe("intent materialization", () => {
     );
     expect(intent?.payload.seed).toBe(Buffer.from(candidate.preimage).toString("hex"));
     expect(intent?.idempotencyKey).toBe("finalize_round:0");
+  });
+
+  test("refuses a reveal checked against the merkle leaf hash instead", async () => {
+    // The regression this pins. The reveal was compared with chain_leaf_hash(seed)
+    // while the round stores sha256(seed) and the program checks seed_commitment(&seed)
+    // == committed_seed_commitment. Hashing twice made the comparison unsatisfiable,
+    // so every reveal was refused and every round this engine opened expired instead
+    // of revealing a crash point.
+    const preimage = new Uint8Array(32).fill(5);
+    const target = round({
+      state: "AwaitingFinalization",
+      seedCommitment: chainLeafHash(preimage),
+    });
+    const candidate = seedFor(target);
+    const reasons: string[] = [];
+    const intent = await materializeIntent(
+      { kind: "finalize_round", roundId: 0n, player: null, reason: "r" },
+      view({ round: target }),
+      async () => candidate,
+      (reason) => reasons.push(reason),
+    );
+    expect(intent).toBeNull();
+    expect(reasons.join(" ")).toContain("does not hash to the seed");
   });
 
   test("derives stable idempotency keys per round and player", async () => {
@@ -397,19 +424,142 @@ describe("seed candidate source", () => {
     expect(candidate).toBeNull();
   });
 
+  test("reads the round's own leaf when finalizing, not the cursor's", async () => {
+    // A round is committed at index N and the cursor moves to N+1, so finalizing it
+    // has to go back to the leaf that round consumed. Reading the cursor instead
+    // returns the neighbouring leaf, the commitment check fails, the reveal is
+    // refused, and the round expires without ever revealing a crash point.
+    const askedFor: number[] = [];
+    const committing = house({
+      hasActiveRound: true,
+      activeRoundId: 15n,
+      nextRoundId: 16n,
+      batchStartIndex: 14n,
+      batchNextIndex: 16n,
+      batchEndIndex: 78n,
+    });
+    const awaiting = round({
+      roundId: 15n,
+      state: "AwaitingFinalization",
+      merkleLeafIndex: 1n,
+      // The leaf this round committed, which is what the reveal is checked against.
+      seedCommitment: chainLeafHash(preimage),
+    });
+    const candidate = await createSeedCandidateSource({
+      readCommitment: async (index) => {
+        askedFor.push(Number(index));
+        return commitment;
+      },
+      readSeed: async () => preimage,
+      readProof: async () => [new Uint8Array(32).fill(2)],
+      readRoot: async () => root,
+      leafCount: 64n,
+      depth: 6,
+      startIndex: 14n,
+      bettingDurationSeconds: 30n,
+    })(committing, awaiting);
+    expect(candidate).not.toBeNull();
+    // Offset 1 is index 15, the leaf round 15 committed. Offset 2 would be the cursor.
+    expect(askedFor[0]).toBe(1);
+  });
+
+  test("falls back to the batch cursor for a leftover round outside the batch", async () => {
+    // Re-initializing a spent batch wants the batch, not the round that consumed its
+    // last leaf. That round's index belongs to the previous batch and is outside this
+    // one's range, so preferring it blindly would refuse the initialization outright.
+    const askedFor: number[] = [];
+    const spent = house({
+      hasActiveRound: false,
+      nextRoundId: 33n,
+      batchInitialized: false,
+      batchStartIndex: 14n,
+      batchNextIndex: 19n,
+      batchEndIndex: 19n,
+    });
+    const leftover = round({
+      roundId: 18n,
+      state: "Completed",
+      merkleLeafIndex: 4n,
+      seedCommitment: chainLeafHash(new Uint8Array(32).fill(5)),
+    });
+    const candidate = await createSeedCandidateSource({
+      readCommitment: async (index) => {
+        askedFor.push(Number(index));
+        return chainLeafHash(new Uint8Array(32).fill(5));
+      },
+      readSeed: async () => new Uint8Array(32).fill(5),
+      readProof: async () => [new Uint8Array(32).fill(2)],
+      readRoot: async () => new Uint8Array(32).fill(9),
+      leafCount: 64n,
+      depth: 6,
+      startIndex: 19n,
+      bettingDurationSeconds: 30n,
+    })(spent, leftover);
+    expect(candidate).not.toBeNull();
+    // Index 19 minus start 19 is offset 0, the first leaf of the new batch.
+    expect(askedFor[0]).toBe(0);
+  });
+
   test("refuses without a house", async () => {
     expect(await source()(null, null)).toBeNull();
   });
 
-  test("feeds a committable round through the resolver", async () => {
-    const candidate = await source()(house({ hasActiveRound: false, nextRoundId: 4n }), null);
-    expect(candidate).not.toBeNull();
-    const [step] = planRelaySteps(
-      view({ house: house({ hasActiveRound: false, nextRoundId: 4n }), round: null }),
+  test("commits a round past the batch's first leaf", async () => {
+    // The regression this pins. Requiring the candidate's start index to equal the
+    // house cursor refused every round after the first, because a batch start index
+    // never advances and a cursor always does. The stack committed one round and
+    // then reported itself blocked forever.
+    const candidate = await source()(
+      house({ hasActiveRound: false, nextRoundId: 1n, batchNextIndex: 1n }),
+      null,
     );
+    expect(candidate).not.toBeNull();
+    const live = house({ hasActiveRound: false, nextRoundId: 1n, batchNextIndex: 1n });
+    const [step] = planRelaySteps(view({ house: live, round: null }));
+    expect(step.kind).toBe("commit_game_round");
     const intent = await materializeIntent(
       step,
-      view({ house: house({ hasActiveRound: false }) }),
+      view({ house: live, round: null }),
+      async () => candidate,
+    );
+    expect(intent?.action).toBe("commit_game_round");
+    expect(intent?.payload.roundId).toBe("1");
+  });
+
+  test("still refuses a round the batch does not cover", async () => {
+    // The check has to stay: a round outside the committed batch cannot be proved
+    // against its root, so refusing it is the point.
+    const candidate = await source()(
+      house({ hasActiveRound: false, nextRoundId: 1n, batchNextIndex: 1n }),
+      null,
+    );
+    const live = house({ hasActiveRound: false, nextRoundId: 9n, batchNextIndex: 9n });
+    const [step] = planRelaySteps(view({ house: live, round: null }));
+    const reasons: string[] = [];
+    const intent = await materializeIntent(
+      step,
+      view({ house: live, round: null }),
+      async () => candidate,
+      (r) => reasons.push(r),
+    );
+    expect(intent).toBeNull();
+    // The stated reason names the range, which is what sends a reader to the right place.
+    expect(reasons.join(" ")).toContain("0 to 1");
+  });
+
+  test("feeds a committable round through the resolver", async () => {
+    // One coherent house for both the step and the intent, with the batch actually
+    // covering the round. The previous fixture committed round 4 against a two leaf
+    // batch starting at 0 and passed only because the check compared the batch start
+    // index to the cursor, which happened to be equal.
+    // The fixture batch covers indices 0 and 1, so the round is 1.
+    const live = house({ hasActiveRound: false, nextRoundId: 1n, batchNextIndex: 1n });
+    const candidate = await source()(live, null);
+    expect(candidate).not.toBeNull();
+    const [step] = planRelaySteps(view({ house: live, round: null }));
+    const intent = await materializeIntent(
+      step,
+      view({ house: live, round: null }),
       async () => candidate,
     );
     expect(intent?.action).toBe("commit_game_round");
@@ -478,15 +628,17 @@ describe("observer blockage reporting", () => {
     expect(observer.blocked[0]?.roundId).toBe("13");
   });
 
-  test("names both ranges so it is clear which number is wrong", async () => {
+  test("reports the reason the refusing code gave, not a guess", async () => {
     const observer = new EngineChainObserver(stalledDependencies() as never);
     await observer.poll();
-    const reason = observer.blocked[0]?.reason ?? "";
-    // The house cursor and the committed batch range, so the mismatch is legible
-    // without reading the chain again.
-    expect(reason).toContain("13");
-    expect(reason).toContain("12");
-    expect(reason).toContain("14");
+    const blocked = observer.blocked[0];
+    // The seed source is what has nothing here, so that is the stated reason.
+    expect(blocked?.reason).toContain("no candidate");
+    // The batch context is carried separately, so the reader still has both ranges
+    // without them being confused for the cause.
+    expect(blocked?.batch).toContain("13");
+    expect(blocked?.batch).toContain("12");
+    expect(blocked?.batch).toContain("14");
   });
 
   test("calls onBlocked so the operator can see it", async () => {
@@ -544,5 +696,52 @@ describe("observer blockage reporting", () => {
     await observer.poll();
     expect(observer.blocked).toEqual([]);
     expect(enqueued).toHaveLength(1);
+  });
+});
+
+describe("chain reconciler", () => {
+  test("adopts the chain's round when the local one is stale and non terminal", async () => {
+    // The deadlock this pins. The chain's active round is authoritative, so a local
+    // round with a different id is over even when the controller never reached a
+    // terminal phase for it. Refusing to move until it settled was unreachable,
+    // because only the round already held is ever advanced: an engine that restarted
+    // mid-round sat on that round forever, streaming a betting phase for a round the
+    // chain had finished, with no error reported.
+    const committed: number[] = [];
+    let held: { roundId: bigint; phase: string } | null = { roundId: 41n, phase: "betting" };
+    const reconciler = new ChainReconciler({
+      runtime: {
+        get current() {
+          return held;
+        },
+        abandonRound: (roundId: bigint) => {
+          if (held === null || held.roundId !== roundId) return false;
+          held = null;
+          return true;
+        },
+        commitRound: (input: { roundId: bigint }) => {
+          committed.push(Number(input.roundId));
+          held = { roundId: input.roundId, phase: "betting" };
+        },
+      } as never,
+      read: async () => ({}) as never,
+      finalizationEvidence: async () => null,
+    });
+    const outcome = await reconciler.reconcileFrom({
+      house: house({
+        hasActiveRound: true,
+        activeRoundId: 42n,
+        nextRoundId: 43n,
+        batchInitialized: true,
+        batchStartIndex: 14n,
+        batchNextIndex: 43n,
+        batchEndIndex: 78n,
+      }),
+      round: round({ roundId: 42n, state: "Betting", merkleLeafIndex: 28n }),
+      bets: [],
+      unixSeconds: 1_000,
+    } as never);
+    expect(committed).toEqual([42]);
+    expect(outcome.roundId).toBe(42n);
   });
 });

@@ -16,6 +16,7 @@ export type ReconcilerRuntime = {
    */
   expireRound: (atMs?: number) => EngineRound;
   refundBet: (stakeLamports: bigint, reservedPayoutLamports: bigint) => void;
+  abandonRound: (roundId: bigint) => boolean;
   current: EngineRound | null;
 };
 
@@ -30,6 +31,7 @@ export type ReconcileStep =
   | "settled"
   | "expired"
   | "refunded"
+  | "superseded"
   | "ignored";
 
 export type ReconcileOutcome = {
@@ -97,8 +99,15 @@ export class ChainReconciler {
 
     let current = this.runtime.current;
     if (current === null || current.roundId !== round.roundId) {
+      // The chain's active round is not the one this engine holds, so the local round
+      // is over whether or not the controller got to a terminal phase for it. The
+      // earlier guard here refused to move until the local round settled, which is
+      // unreachable: only the round the controller already holds is ever advanced, so
+      // an engine that adopted a round late, or restarted in the middle of one, sat
+      // on it forever while the chain ran ahead. It showed a betting phase for a
+      // round that had already finished, with no error anywhere.
       if (current !== null && !["settled", "expired"].includes(current.phase)) {
-        return { steps: ["ignored"], roundId: round.roundId };
+        if (this.runtime.abandonRound(current.roundId)) steps.push("superseded");
       }
       this.runtime.commitRound({
         roundId: round.roundId,

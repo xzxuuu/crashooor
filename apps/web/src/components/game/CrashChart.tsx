@@ -484,10 +484,27 @@ function summaryFromStore(): Summary {
   };
 }
 
+/**
+ * A deterministic first render, matching RoundHeader.
+ *
+ * summaryFromStore reads Date.now(), so using it as a state initializer made the
+ * server's markup and React's expected hydration markup disagree about the elapsed
+ * counter and the multiplier. React discards the tree and rebuilds it, which is a
+ * development warning and a wasted render in production.
+ */
+const FIRST_SUMMARY: Summary = {
+  phase: "offline",
+  roundId: "—",
+  multiplier: "1.00x",
+  elapsed: "0.00s",
+  status: "connecting",
+  rows: [],
+};
+
 export function CrashChart() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<CrashChartRenderer | null>(null);
-  const [summary, setSummary] = useState<Summary>(() => summaryFromStore());
+  const [summary, setSummary] = useState<Summary>(FIRST_SUMMARY);
   const [motion, setMotion] = useState<"system" | "reduced">("system");
   const [follow, setFollow] = useState(true);
 
@@ -496,6 +513,7 @@ export function CrashChart() {
     if (!canvas) return;
     const renderer = new CrashChartRenderer(canvas);
     rendererRef.current = renderer;
+    setSummary(summaryFromStore());
     const timer = window.setInterval(() => setSummary(summaryFromStore()), 250);
     return () => {
       window.clearInterval(timer);

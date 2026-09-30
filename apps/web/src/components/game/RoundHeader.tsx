@@ -57,9 +57,29 @@ function phaseLabel(phase: string): string {
   return "Waiting for stream";
 }
 
+/**
+ * A deterministic first render, so the server and the browser agree.
+ *
+ * readRound reads Date.now(), so using it as the state initializer made the markup
+ * the server produced differ from the markup React expected on hydration: the elapsed
+ * counter and the multiplier were computed twice, milliseconds apart. React then threw
+ * the tree away and rebuilt it, which is both a warning in development and a discarded
+ * render in production. The first paint is the frozen reading, and the real one is
+ * taken once mounted, which is when a clock means anything on the client anyway.
+ */
+const FIRST_RENDER: RoundView = {
+  phase: "offline",
+  roundId: "—",
+  multiplier: "1.00x",
+  elapsed: "0.00s",
+  payoutCap: "—",
+  crash: "Not revealed",
+};
+
 export function RoundHeader() {
-  const [view, setView] = useState<RoundView>(readRound);
+  const [view, setView] = useState<RoundView>(FIRST_RENDER);
   useEffect(() => {
+    setView(readRound());
     const timer = window.setInterval(() => setView(readRound()), 250);
     return () => window.clearInterval(timer);
   }, []);

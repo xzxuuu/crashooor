@@ -174,6 +174,17 @@ export class EngineRuntime {
     };
   }
 
+  /**
+   * Drop a round the chain has already moved past.
+   *
+   * The controller refuses to commit while a round is live, so without this the
+   * engine could never catch up to a chain that had moved on, and sat streaming a
+   * betting phase for a round that had already finished.
+   */
+  abandonRound(roundId: bigint): boolean {
+    return this.controller.abandon(roundId);
+  }
+
   commitRound(input: Parameters<RoundController["commit"]>[0]): EngineRound {
     const round = this.controller.commit(input);
     this.emit(

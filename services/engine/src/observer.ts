@@ -1,5 +1,5 @@
 import type { DecodedGameRound, DecodedHouseBankroll, DecodedUserBet } from "@crashooor/chain";
-import { chainLeafHash } from "@crashooor/protocol/crypto";
+import { seedCommitment } from "@crashooor/protocol/crypto";
 
 export type ObserverStepKind =
   | "initialize_seed_batch"
@@ -55,6 +55,8 @@ export type ObserverBlockage = {
   step: ObserverStepKind;
   roundId: string | null;
   reason: string;
+  /** The house cursor and committed batch range, for context. Null if unreadable. */
+  batch: string | null;
 };
 
 /**
@@ -65,21 +67,12 @@ export type ObserverBlockage = {
  * another, and a message that just says "no seed" leaves the reader to guess which
  * of the two numbers is wrong.
  */
-function describeBlockage(step: ObserverStep, view: ChainView): ObserverBlockage {
+function describeBatch(view: ChainView): string | null {
   const house = view.house;
-  const batch =
-    house === null
-      ? "the house account is unreadable"
-      : `the house cursor is at index ${String(house.batchNextIndex)} ` +
-        `and the committed batch covers ${String(house.batchStartIndex)} to ` +
-        `${String(house.batchEndIndex)}`;
-  return {
-    step: step.kind,
-    roundId: step.roundId === null ? null : step.roundId.toString(),
-    reason: `the local seed batch cannot supply index ${
-      step.roundId === null ? String(house?.batchNextIndex ?? 0) : step.roundId.toString()
-    }; ${batch}`,
-  };
+  if (house === null) return null;
+  return `the house cursor is at index ${String(house.batchNextIndex)} and the committed batch covers ${String(
+    house.batchStartIndex,
+  )} to ${String(house.batchEndIndex)}`;
 }
 
 export type RelayIntent = {
@@ -90,6 +83,11 @@ export type RelayIntent = {
   payload: Record<string, unknown>;
   reason: string;
 };
+
+/** Whether a seed batch holds the leaf for a given round index. */
+export function coversIndex(candidate: SeedCandidate, roundId: bigint): boolean {
+  return roundId >= candidate.startIndex && roundId < candidate.startIndex + candidate.leafCount;
+}
 
 export type SeedCandidate = {
   startIndex: bigint;
@@ -264,13 +262,20 @@ export async function materializeIntent(
   step: ObserverStep,
   view: ChainView,
   seed: () => Promise<SeedCandidate | null>,
+  onReject?: (reason: string) => void,
 ): Promise<RelayIntent | null> {
   const roundId = step.roundId;
   switch (step.kind) {
     case "initialize_seed_batch": {
       const candidate = await seed();
-      if (candidate === null) return null;
+      if (candidate === null) {
+        onReject?.("the seed source has no candidate for this batch");
+        return null;
+      }
       if (view.house !== null && candidate.startIndex !== view.house.batchNextIndex) {
+        onReject?.(
+          `the seed batch starts at ${candidate.startIndex} but the house cursor is at ${view.house.batchNextIndex}`,
+        );
         return null;
       }
       return {
@@ -290,8 +295,25 @@ export async function materializeIntent(
     case "commit_game_round": {
       if (roundId === null) return null;
       const candidate = await seed();
-      if (candidate === null) return null;
-      if (view.house !== null && candidate.startIndex !== view.house.batchNextIndex) {
+      if (candidate === null) {
+        onReject?.("the seed source has no candidate for this cursor");
+        return null;
+      }
+      // The round must fall inside the candidate's batch, not sit exactly at its
+      // start index.
+      //
+      // Comparing the batch's start index against the house's cursor is only correct
+      // for initialize_seed_batch, where the program insists the start index is the
+      // cursor. Applied to a round it refused every round after the first: the
+      // candidate starts at 14, the cursor advances to 15, and the two are never
+      // equal again. The stack committed one round and then reported itself blocked
+      // forever, blaming a seed batch that could serve the round perfectly well.
+      if (view.house !== null && !coversIndex(candidate, roundId)) {
+        onReject?.(
+          `round ${roundId} is outside the seed batch, which covers ${candidate.startIndex} to ${
+            candidate.startIndex + candidate.leafCount - 1n
+          }`,
+        );
         return null;
       }
       return {
@@ -315,8 +337,17 @@ export async function materializeIntent(
       const commitment = view.round?.seedCommitment;
       if (commitment === undefined) return null;
       if (candidate.preimage.length !== 32) return null;
-      const revealed = chainLeafHash(candidate.preimage);
+      // sha256 of the seed, not the merkle leaf hash of it.
+      //
+      // A round commits sha256(seed) as its seed commitment. The program checks the
+      // reveal with seed_commitment(&seed) == committed_seed_commitment and separately
+      // feeds that same commitment into verify_merkle_chain, which applies the leaf
+      // hash internally. Hashing twice here produced a value that can never equal the
+      // committed one, so every reveal was refused and every round this engine opened
+      // expired without ever revealing a crash point.
+      const revealed = seedCommitment(candidate.preimage);
       if (Buffer.from(revealed).equals(Buffer.from(commitment)) === false) {
+        onReject?.("the local leaf does not hash to the seed this round committed");
         return null;
       }
       return {
@@ -436,14 +467,26 @@ export class EngineChainObserver {
     const intents: RelayIntent[] = [];
     const blocked: ObserverBlockage[] = [];
     for (const step of steps) {
-      const intent = await materializeIntent(step, view, this.seed);
+      let rejected: string | null = null;
+      const intent = await materializeIntent(step, view, this.seed, (reason) => {
+        rejected = reason;
+      });
       if (intent === null) {
         // A step the chain needs and this engine cannot perform. It used to be
         // dropped without a word, every second, forever: the observer stayed
         // healthy, the stream stayed live, the round never advanced, and nothing
         // anywhere said why. A stall that looks like idleness is the worst kind to
         // debug, so the reason is recorded and reported instead.
-        blocked.push(describeBlockage(step, view));
+        // The reason comes from the code that refused, not from a guess made here.
+        // The guess was wrong once already: it blamed the seed batch for a check
+        // that was comparing the wrong two numbers, which sent the reader after the
+        // wrong file entirely.
+        blocked.push({
+          step: step.kind,
+          roundId: step.roundId === null ? null : step.roundId.toString(),
+          reason: rejected ?? "the step could not be turned into an action",
+          batch: describeBatch(view),
+        });
         continue;
       }
       if (this.enqueued.has(intent.idempotencyKey)) continue;
@@ -529,8 +572,25 @@ export function createSeedCandidateSource(
 ) => Promise<SeedCandidate | null> {
   return async (house, round) => {
     if (house === null) return null;
-    const index = house.batchInitialized ? house.batchNextIndex : house.batchEndIndex;
-    if (index < options.startIndex || index >= options.startIndex + options.leafCount) {
+    // Which leaf to read depends on whether the caller is asking about a specific
+    // round or about the batch as a whole.
+    //
+    // A round that already consumed a leaf must be served that round's own leaf. A
+    // round is committed at index N and the cursor moves to N+1, so reading the cursor
+    // returns the neighbouring leaf: the reveal is refused and the round expires
+    // unrevealed, and the reconciler starts a round that the chain has already
+    // finished using the wrong seed entirely.
+    //
+    // The batch itself is different. Re-initializing it after the last leaf was spent
+    // wants the whole batch, and the round left over from the previous batch is not
+    // in the new batch's range at all, so the cursor path is used there. Preferring
+    // the round's leaf only when it is actually inside this batch covers both.
+    const inRange = (value: bigint): boolean =>
+      value >= options.startIndex && value < options.startIndex + options.leafCount;
+    const cursorIndex = house.batchInitialized ? house.batchNextIndex : house.batchEndIndex;
+    const roundIndex = round === null ? null : house.batchStartIndex + round.merkleLeafIndex;
+    const index = roundIndex !== null && inRange(roundIndex) ? roundIndex : cursorIndex;
+    if (!inRange(index)) {
       return null;
     }
     const offset = index - options.startIndex;

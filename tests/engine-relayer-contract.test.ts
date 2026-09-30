@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { DecodedGameRound, DecodedHouseBankroll, DecodedUserBet } from "../packages/chain/src";
 import { getInstruction, IDL, instructionDiscriminator } from "../packages/chain/src";
-import { chainLeafHash } from "../packages/protocol/src/crypto";
+import { seedCommitment } from "../packages/protocol/src/crypto";
 import {
   type ChainView,
   materializeIntent,
@@ -68,7 +68,7 @@ function round(overrides: Partial<DecodedGameRound> = {}): DecodedGameRound {
     roundId: 0n,
     state: "Betting",
     authority: AUTHORITY.address,
-    seedCommitment: chainLeafHash(PREIMAGE),
+    seedCommitment: seedCommitment(PREIMAGE),
     merkleRoot: new Uint8Array(32).fill(9),
     merkleLeafIndex: 0n,
     merkleDepth: 1,
@@ -119,7 +119,7 @@ function seedCandidate(current: DecodedGameRound): SeedCandidate {
     leafCount: 2n,
     depth: 1,
     root: current.merkleRoot,
-    commitment: chainLeafHash(PREIMAGE),
+    commitment: seedCommitment(PREIMAGE),
     preimage: PREIMAGE,
     proof: [new Uint8Array(32).fill(2)],
     bettingDurationSeconds: 30n,
@@ -162,7 +162,9 @@ const SCENARIOS: Array<{ name: string; view: ChainView }> = [
   {
     name: "house is idle and a new round is due",
     view: {
-      house: house({ hasActiveRound: false, nextRoundId: 3n }),
+      // Round 3 is outside a batch that covers 0 and 1, and the program could never
+      // prove it against that root, so the fixture commits a round the batch holds.
+      house: house({ hasActiveRound: false, nextRoundId: 1n, batchNextIndex: 1n }),
       round: null,
       bets: [],
       unixSeconds: 1_500,

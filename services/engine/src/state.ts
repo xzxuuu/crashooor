@@ -127,6 +127,23 @@ export class RoundController {
     return { ...this.bankroll };
   }
 
+  /**
+   * Drop a held round the chain has already moved past.
+   *
+   * commit() refuses while a round is live, which is right, but it left the engine no
+   * way to catch up after adopting a round late or restarting in the middle of one:
+   * the chain would be several rounds ahead and the controller still holding the
+   * first of them, unable to move. The chain's active round is authoritative, so the
+   * held round is discarded when the id matches and the caller commits the current
+   * one. Returns whether anything was actually dropped, so a stale caller cannot
+   * discard a round it is no longer tracking.
+   */
+  abandon(roundId: bigint): boolean {
+    if (this.round === null || this.round.roundId !== roundId) return false;
+    this.round = null;
+    return true;
+  }
+
   commit(input: {
     roundId: bigint;
     seedCommitment: Uint8Array;
