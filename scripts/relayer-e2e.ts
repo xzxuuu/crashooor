@@ -1,5 +1,6 @@
 import {
   buildInitializeHouse,
+  type DecodedHouseBankroll,
   type DecodedWithdrawalRequest,
   decodeKnownAccount,
   deriveAssociatedTokenAddress,
@@ -37,7 +38,37 @@ function report(step: string, detail: unknown): void {
   console.log(`smoke:relayer ${step}: ${rendered}`);
 }
 
+/**
+ * Every read goes through here, and devnet rate limits a run that makes this many
+ * sequential calls. The limit arrives as a JSON-RPC error rather than an HTTP
+ * status, so it was thrown as "getAccountInfo failed: Connection rate limits
+ * exceeded" and aborted the run at whatever step happened to call next, which
+ * reads as the chain refusing work it had already accepted. Retrying with a
+ * backoff keeps a rate limited read as what it is.
+ */
 async function call<T>(method: string, params: unknown[]): Promise<T> {
+  let delay = 1_500;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      return await callOnce<T>(method, params);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const rateLimited =
+        message.includes("rate limit") ||
+        message.includes("429") ||
+        message.includes("Too Many Requests");
+      if (!rateLimited) throw error;
+      if (attempt === 5) {
+        throw new Error(`${method} is still rate limited after 6 attempts: ${message}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 16_000);
+    }
+  }
+  throw new Error(`${method} could not be read`);
+}
+
+async function callOnce<T>(method: string, params: unknown[]): Promise<T> {
   const response = await fetch(rpcUrl, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -90,6 +121,26 @@ async function confirmOutcome(signature: string): Promise<"ok" | "rejected"> {
   return "ok";
 }
 
+/**
+ * How much to send so the player ends up with at least 0.5 SOL, capped so the
+ * authority keeps a working balance and the transfer stays above the recipient's
+ * rent exempt floor even if the player is already funded.
+ */
+/** What the player needs on chain for the deposit, bet and rent of this run. */
+const MIN_PLAYER_FUNDS = 200_000_000;
+
+function sol(lamports: number): string {
+  return `${(lamports / 1e9).toFixed(9)} SOL`;
+}
+
+function topUpAmount(playerBalance: number): bigint {
+  const target = 500_000_000n;
+  const needed = target - BigInt(playerBalance);
+  const ceiling = 300_000_000n;
+  if (needed <= 0n) return 0n;
+  return needed < ceiling ? needed : ceiling;
+}
+
 async function drive(runtime: Awaited<ReturnType<typeof createRelayerRuntime>>, key: string) {
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const processed = await runtime.relayer.processNext();
@@ -138,13 +189,19 @@ const playerBalance = async (): Promise<number> =>
   call<number>("getBalance", [playerAddress, { commitment: "confirmed" }]);
 
 report("player balance", (await playerBalance()).toString());
-if ((await playerBalance()) < 500_000_000) {
+const topUp = topUpAmount(await playerBalance());
+if (topUp > 0n) {
   const funding = await executor.buildAndSign({
     instructions: [
       getTransferSolInstruction({
         source: authority,
         destination: player.address,
-        amount: 2_000_000_000n,
+        // Top up to a target rather than sending a fixed amount, so the same
+        // figure works for an empty player account and a funded one, and never
+        // asks the authority for more than it holds. A fixed 2 SOL top up fails
+        // with InsufficientFunds on a wallet that cannot spare it, which surfaced
+        // as "could not fund the player" and read as a relayer fault.
+        amount: topUp,
       }),
     ],
     feePayer: authority,
@@ -157,12 +214,20 @@ if ((await playerBalance()) < 500_000_000) {
     maxRetries: 0,
   });
   report("funding signature", funding.signature);
-  if ((await confirmOutcome(funding.signature)) !== "ok") {
-    throw new Error("the relayer harness could not fund the player");
+  if ((await confirmOutcome(funding.signature)) === "ok") {
+    report("player balance after funding", (await playerBalance()).toString());
+  } else {
+    // The player is short and the authority cannot cover it. That is a funding
+    // problem, not a relayer problem, and failing here reported a working service
+    // as broken. Say so plainly, then let the rest of the run decide whether the
+    // player can transact at all.
+    report(
+      "player top up failed",
+      `the player is ${sol(await playerBalance())} short of the ${sol(MIN_PLAYER_FUNDS)} this run needs and the authority could not cover it. Top the player up before rehearsing again.`,
+    );
   }
-  report("player balance after funding", (await playerBalance()).toString());
 }
-await waitFor(playerBalance, (value) => value >= 300_000_000, 30);
+await waitFor(playerBalance, (value) => value >= MIN_PLAYER_FUNDS, 30);
 report("player funded", playerAddress);
 
 if ((await accountData(housePda)) === null) {
@@ -342,13 +407,31 @@ if ((await accountData(requestPda)) !== null) {
 }
 report("withdrawal canceled", "the escrow and the request rent both returned to the player");
 
-const roundPda = (await deriveGameRound(COOLDOWN_ROUND_ID))[0];
+// A round id that is already live on a shared cluster would fail with
+// ActiveRoundExists, and the rehearsal would report a relayer fault for a state it
+// did not cause. Walk forward from the house's next round id to one whose account
+// does not exist yet.
+const houseAccount = await accountData(housePda);
+const nextRoundId =
+  houseAccount === null
+    ? COOLDOWN_ROUND_ID
+    : (decodeKnownAccount(houseAccount) as DecodedHouseBankroll).nextRoundId;
+let commitRoundId = nextRoundId;
+for (let probe = 0n; probe < 50n; probe += 1n) {
+  const candidate = (await deriveGameRound(nextRoundId + probe))[0];
+  if ((await accountData(candidate)) === null) {
+    commitRoundId = nextRoundId + probe;
+    break;
+  }
+}
+report("commit round id", commitRoundId.toString());
+const roundPda = (await deriveGameRound(commitRoundId))[0];
 if ((await accountData(roundPda)) === null) {
   const commitment = new Uint8Array(32).fill(3);
   runtime.store.enqueue({
     idempotencyKey: "relayer-smoke-commit",
     action: "commit_game_round",
-    roundId: COOLDOWN_ROUND_ID,
+    roundId: commitRoundId,
     payload: {
       seedCommitment: Buffer.from(commitment).toString("hex"),
       merkleSiblings: [],
