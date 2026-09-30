@@ -356,19 +356,28 @@ export async function buildUserAction(
       ],
     };
   }
-  return {
-    kind: "withdraw",
-    summary: "Withdraw the unlocked hSOL request",
-    instructions: [
-      buildWithdraw({
-        house: house[0],
-        request: request[0],
-        owner: signerInput,
-        hsol_mint: mint[0],
-        vault: vault[0],
-        escrow: escrow[0],
-        escrow_hsol: escrowHsol,
-      }),
-    ],
-  };
+  if (kind === "withdraw") {
+    return {
+      kind,
+      summary: "Withdraw the unlocked hSOL request",
+      instructions: [
+        buildWithdraw({
+          house: house[0],
+          request: request[0],
+          owner: signerInput,
+          hsol_mint: mint[0],
+          vault: vault[0],
+          escrow: escrow[0],
+          escrow_hsol: escrowHsol,
+        }),
+      ],
+    };
+  }
+  // Every kind is handled above, so this is unreachable for a typed caller. It is
+  // here because the previous version let anything unrecognised fall through to
+  // the withdraw branch, which means a mistyped or unvalidated action kind built a
+  // transaction that moves the player's own hSOL out of the house. Failing loudly
+  // is the only safe behaviour for the one case the compiler cannot catch, which
+  // is a kind arriving from JSON, a query string or a stale client.
+  throw new TransactionActionError(`unknown action ${JSON.stringify(kind)}`, "unknown");
 }
