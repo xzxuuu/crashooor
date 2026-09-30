@@ -201,6 +201,45 @@ describe("chain state reader", () => {
     expect(Buffer.from(roundFilter?.memcmp.bytes ?? "", "base64").equals(expected)).toBe(true);
   });
 
+  test("still reports the house and slot when the bet read is unsupported", async () => {
+    // The public devnet endpoint answers getProgramAccounts with no filters and
+    // rejects a memcmp one as INVALID_PARAMS. Because the bet read was awaited
+    // directly it rejected read() and stopped the observer entirely, so the house,
+    // the vault and the slot were all lost to a feature the endpoint does not have.
+    const [houseAddress] = await deriveHouseBankroll();
+    const reader = new ChainStateReader({
+      getAccountInfo: (address: string) => {
+        if (String(address) === String(houseAddress)) {
+          return {
+            send: async () => ({
+              context: { slot: 77n },
+              value: {
+                data: [
+                  encodeHouseAccount({ hasActiveRound: true, activeRoundId: 7n, nextRoundId: 8n }),
+                  "base64",
+                ],
+              },
+            }),
+          };
+        }
+        return { send: async () => ({ context: { slot: 77n }, value: null }) };
+      },
+      getProgramAccounts: () => ({
+        send: async () => {
+          throw new Error("INVALID_PARAMS_WITH_MESSAGE");
+        },
+      }),
+      getBalance: () => ({ send: async () => ({ context: { slot: 77n }, value: 500n }) }),
+    } as unknown as ChainRpcPort);
+    const view = await reader.read();
+    expect(view.house).not.toBeNull();
+    expect(view.vaultLamports).toBe(500n);
+    expect(view.slot).toBe(77n);
+    // No bets is honest here: an endpoint that cannot answer the question has not
+    // told us there are none.
+    expect(view.bets).toEqual([]);
+  });
+
   test("requests confirmed account reads", async () => {
     const calls: string[] = [];
     const commitments: Array<string | undefined> = [];

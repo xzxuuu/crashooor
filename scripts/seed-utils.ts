@@ -69,6 +69,25 @@ export function countArgument(args: string[], allowDev: boolean): number {
   return Number(count);
 }
 
+/**
+ * The round index this batch is meant to be committed at.
+ *
+ * initialize_seed_batch refuses any start index other than the house's current
+ * next_round_id, and next_round_id is only zero on a house that has never run a
+ * round. A manifest that always claimed start_index 0 therefore described a batch
+ * that could never be committed against a house that had already been used, which
+ * left the engine unable to serve any round past the first on a live chain.
+ */
+export function startIndexArgument(args: string[]): number {
+  const raw = argument(args, "start-index");
+  if (raw === undefined) return 0;
+  const value = BigInt(raw);
+  if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("seed start index is out of range");
+  }
+  return Number(value);
+}
+
 export function outputArgument(args: string[]): string {
   const output = argument(args, "output") ?? "seed-data/batch-0";
   if (
@@ -229,6 +248,7 @@ export async function writeManifest(
   depth: number,
   treeSize: number,
   root: Uint8Array,
+  startIndex = 0,
   generatedAt = new Date().toISOString(),
 ): Promise<SeedManifest> {
   const manifest: SeedManifest = {
@@ -241,8 +261,8 @@ export async function writeManifest(
     depth,
     tree_size: treeSize,
     root: toHex(root),
-    start_index: 0,
-    end_index: leafCount - 1,
+    start_index: startIndex,
+    end_index: startIndex + leafCount - 1,
     leaf_hash: "sha256(0x00||sha256(seed))",
     node_hash: "sha256(0x01||left||right)",
     padded_leaf_hash: toHex(EMPTY_LEAF_HASH),

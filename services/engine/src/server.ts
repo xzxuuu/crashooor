@@ -29,6 +29,19 @@ export function createEngineServer(
   // snapshot was a zero bankroll with a null slot, the app never saw a live stream,
   // and it disabled every signed control as read only.
   observerRuntime?.onPublisher?.((view) => {
+    // Reconciled here rather than on a timer of its own. The observer has already
+    // read the chain to produce this view, so a second loop would spend the request
+    // budget getting the same facts again, and on a rate limited endpoint that was
+    // the difference between the stream following the chain and being throttled into
+    // failing every second. The controller is the one thing that was never told
+    // about the chain's round, so this is the only place it can learn it.
+    void observerRuntime?.reconciler?.reconcileFrom(view).catch((error: unknown) => {
+      console.warn(
+        `[engine] reconciling the chain round failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
     const house = view.house;
     if (house === null) return;
     // Only fields the house account actually carries are mapped. It holds no

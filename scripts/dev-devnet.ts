@@ -119,8 +119,19 @@ spawn("relayer", ["bun", "run", "dev:relayer"], {
 // engine's first poll fails and the first thing a new user sees is a connect error.
 await Bun.sleep(2_500);
 
+/**
+ * The public devnet endpoint rate limits hard enough to break a one second poll,
+ * and a throttled read looks exactly like a chain that is not moving: the observer
+ * publishes nothing, the stream freezes on its last good round, and no round ever
+ * opens. With a provider URL the fast poll is fine, so the slow one is only used
+ * when the endpoint is the public one.
+ */
+const usesPublicEndpoint = new URL(rpcUrl).hostname === "api.devnet.solana.com";
+const observerPollMs = env("ENGINE_OBSERVER_POLL_MS", usesPublicEndpoint ? "5000" : "1000");
+
 spawn("engine", ["bun", "run", "dev:engine"], {
   ENGINE_RPC_URL: rpcUrl,
+  ENGINE_OBSERVER_POLL_MS: observerPollMs,
   RELAYER_URL: `http://127.0.0.1:${env("RELAYER_PORT", "8788")}`,
   ENGINE_SEED_DIRECTORY: join(root, seedDirectory),
   ENGINE_BETTING_DURATION_SECONDS: env("ENGINE_BETTING_DURATION_SECONDS", "120"),

@@ -307,18 +307,30 @@ export async function rehearse(options: Options): Promise<RehearsalResult> {
   // batch_initialized and a fresh root, built around a chosen winning seed, is
   // committed here.
   const roundId = house.nextRoundId;
-  // A live batch only has the two leaves 0x5a and 0xa5, so check both against
-  // this round and take whichever wins. If neither clears the threshold the loss
-  // branch is still rehearsed in full, and the report says so.
   const live = house.batchInitialized;
   const batchLeaves = [new Uint8Array(32).fill(0x5a), new Uint8Array(32).fill(0xa5)];
-  let candidate = findWinningSeed(roundId, AUTO_CASHOUT_BPS);
-  for (const option of batchLeaves) {
-    const crashBps = outcomeForSeed(option, roundId);
-    if (crashBps !== null && crashBps >= AUTO_CASHOUT_BPS) {
-      candidate = { seed: option, crashBps };
-      break;
+  // Which leaf a round must use is decided by the cursor, not by the outcome.
+  //
+  // The batch root is committed on chain and the program rebuilds it from the seed
+  // and its siblings, so a round can only consume the leaf at its own index. Picking
+  // whichever leaf happens to win made this script try to commit leaf 12's value at
+  // index 13, which the program rejects with an invalid merkle proof, so the round
+  // could never be committed at all. The seed is only a choice when a fresh batch is
+  // about to be built around it.
+  let candidate: { seed: Uint8Array; crashBps: number | null };
+  if (live) {
+    const position = house.batchNextIndex - house.batchStartIndex;
+    const seed = batchLeaves[Number(position)];
+    if (seed === undefined) {
+      throw new Error(
+        `the committed batch has no leaf at index ${String(house.batchNextIndex)}; it covers ${String(
+          house.batchStartIndex,
+        )} to ${String(house.batchEndIndex)}`,
+      );
     }
+    candidate = { seed, crashBps: outcomeForSeed(seed, roundId) };
+  } else {
+    candidate = findWinningSeed(roundId, AUTO_CASHOUT_BPS);
   }
   const commitment = candidate.seed;
   const siblingSeed =

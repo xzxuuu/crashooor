@@ -98,6 +98,75 @@ describe("engine websocket server", () => {
     client.close();
   });
 
+  test("reconciles the chain round off the observer's own read", async () => {
+    // The controller is the only thing that was never told about the chain's round,
+    // so without this the observer advanced real rounds on chain while the stream
+    // reported no round at all. It reconciles inside the publisher rather than on a
+    // timer of its own, because the observer has already read the chain to produce
+    // the view and a second loop would spend the request budget getting the same
+    // facts twice, which on a rate limited endpoint meant never reconciling at all.
+    let reconcileCalls = 0;
+    let published: (view: unknown) => void = () => undefined;
+    const runtime = new EngineRuntime({ now: () => 1_000 });
+    const { server } = createEngineServer(runtime, {
+      port: 0,
+      observerRuntime: {
+        observer: { start: () => undefined, stop: () => undefined, isRunning: false, blocked: [] },
+        reconciler: {
+          reconcileFrom: async () => {
+            reconcileCalls += 1;
+            return { steps: [], roundId: null };
+          },
+        },
+        stop: () => undefined,
+        publish: () => undefined,
+        onPublisher: (fn: (view: unknown) => void) => {
+          published = fn;
+        },
+      } as never,
+    });
+    running = { server, shutdown: async () => undefined } as EngineServer;
+    try {
+      published({ house: null, round: null, bets: [], unixSeconds: 1_000 });
+      await Bun.sleep(50);
+      expect(reconcileCalls).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a rejected reconcile does not take the publisher down with it", async () => {
+    let published: (view: unknown) => void = () => undefined;
+    const runtime = new EngineRuntime({ now: () => 1_000 });
+    const { server } = createEngineServer(runtime, {
+      port: 0,
+      observerRuntime: {
+        observer: { start: () => undefined, stop: () => undefined, isRunning: false, blocked: [] },
+        reconciler: {
+          reconcileFrom: async () => {
+            throw new Error("rpc hiccup");
+          },
+        },
+        stop: () => undefined,
+        publish: () => undefined,
+        onPublisher: (fn: (view: unknown) => void) => {
+          published = fn;
+        },
+      } as never,
+    });
+    running = { server, shutdown: async () => undefined } as EngineServer;
+    try {
+      // The bankroll is applied after the reconcile, so a throw here must not stop
+      // the figures the UI leads with from being published.
+      expect(() =>
+        published({ house: null, round: null, bets: [], unixSeconds: 1_000 }),
+      ).not.toThrow();
+      await Bun.sleep(50);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("refuses a resume that arrives before the hello handshake", async () => {
     const { url, runtime } = await start();
     const client = await connect(url);

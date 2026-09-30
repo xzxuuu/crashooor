@@ -130,6 +130,17 @@ export async function createObserverRuntimeFromEnv(
   const observer = new EngineChainObserver({
     read,
     enqueue: intake,
+    // Without this the observer's error handler is a no-op, and because the view is
+    // published after the read, a failing read means the stream silently stops
+    // updating: no error, no stale marker, just a frozen snapshot that still looks
+    // live. A rate limited endpoint produces exactly this.
+    onError: (error: unknown) => {
+      console.warn(
+        `[engine] the chain observer poll failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    },
     pollIntervalMs: optionalNumber(env, "ENGINE_OBSERVER_POLL_MS"),
     seed,
     onBlocked: (blocked) => {

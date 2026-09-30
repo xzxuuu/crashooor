@@ -73,7 +73,18 @@ export class ChainReconciler {
   }
 
   async reconcile(): Promise<ReconcileOutcome> {
-    const view = await this.read();
+    return this.reconcileFrom(await this.read());
+  }
+
+  /**
+   * Reconcile against a view that has already been read.
+   *
+   * The observer polls the chain on a timer and already hands its read to the
+   * publisher. Reading it again here doubled the request rate for the same facts,
+   * which on a rate limited public endpoint was the difference between reconciling
+   * and being throttled into failing every second.
+   */
+  async reconcileFrom(view: ChainView): Promise<ReconcileOutcome> {
     const steps: ReconcileStep[] = [];
     const house = view.house;
     const round = view.round;

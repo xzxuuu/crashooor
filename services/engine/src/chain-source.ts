@@ -101,12 +101,24 @@ export class ChainStateReader {
       view.hsolSupply = mint.value;
     }
     if (house === null) return view;
-    if (!house.hasActiveRound) {
-      view.round = await this.readRound(house.nextRoundId);
-      return view;
+    const roundId = house.hasActiveRound ? house.activeRoundId : house.nextRoundId;
+    // The round and its bets settle on their own for the same reason the vault and
+    // supply do: one unsupported read must not take out the whole poll.
+    //
+    // The public devnet endpoint answers getProgramAccounts with no filters and
+    // rejects a memcmp one as INVALID_PARAMS, so the bet read failed there, and
+    // because it was awaited directly it rejected read() and stopped the observer
+    // entirely. The house, the vault and the slot are all still knowable without
+    // it, and an engine that reports those is strictly better than one that reports
+    // nothing and looks broken. An unread round is reported as no round rather than
+    // as a guess.
+    view.round = await this.readRound(roundId).catch(() => null);
+    // Keyed on the house, not on the round read. A round that failed to decode on
+    // one poll is not a reason to stop looking for bets on that poll: the refund
+    // steps need them, and a later read can still succeed.
+    if (house.hasActiveRound) {
+      view.bets = await this.readBets(house.activeRoundId).catch(() => []);
     }
-    view.round = await this.readRound(house.activeRoundId);
-    view.bets = await this.readBets(house.activeRoundId);
     return view;
   }
 
