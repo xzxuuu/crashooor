@@ -43,6 +43,45 @@ export type ChainView = {
   slot?: bigint | null;
 };
 
+/**
+ * A step the chain needs that this engine cannot perform, and why.
+ *
+ * The usual cause is a seed the local batch cannot supply. The engine holds a seed
+ * file with a fixed range of indices while the house holds a cursor into a batch
+ * that was committed on chain, and nothing forces those two ranges to line up. When
+ * they do not, the round simply never opens.
+ */
+export type ObserverBlockage = {
+  step: ObserverStepKind;
+  roundId: string | null;
+  reason: string;
+};
+
+/**
+ * Why a planned step could not be turned into an action.
+ *
+ * The batch ranges are named explicitly because the whole failure is a mismatch
+ * between them: the local file covers one range and the house's cursor sits in
+ * another, and a message that just says "no seed" leaves the reader to guess which
+ * of the two numbers is wrong.
+ */
+function describeBlockage(step: ObserverStep, view: ChainView): ObserverBlockage {
+  const house = view.house;
+  const batch =
+    house === null
+      ? "the house account is unreadable"
+      : `the house cursor is at index ${String(house.batchNextIndex)} ` +
+        `and the committed batch covers ${String(house.batchStartIndex)} to ` +
+        `${String(house.batchEndIndex)}`;
+  return {
+    step: step.kind,
+    roundId: step.roundId === null ? null : step.roundId.toString(),
+    reason: `the local seed batch cannot supply index ${
+      step.roundId === null ? String(house?.batchNextIndex ?? 0) : step.roundId.toString()
+    }; ${batch}`,
+  };
+}
+
 export type RelayIntent = {
   idempotencyKey: string;
   action: ObserverStepKind;
@@ -321,6 +360,13 @@ export type ObserverDependencies = {
   sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   onError?: (error: unknown) => void;
   /**
+   * Called when the chain needs a step this engine cannot perform.
+   *
+   * Without it the observer simply stops doing anything while continuing to report
+   * itself healthy, which is indistinguishable from a chain with nothing to do.
+   */
+  onBlocked?: (blocked: ObserverBlockage[]) => void;
+  /**
    * Publishes what the observer just read, so the realtime stream can carry it.
    *
    * This was missing, and it is why the web app could never leave read only. The
@@ -343,6 +389,8 @@ export class EngineChainObserver {
   private readonly pollIntervalMs: number;
   private readonly sleep: NonNullable<ObserverDependencies["sleep"]>;
   private readonly onError: (error: unknown) => void;
+  private readonly onBlocked: (blocked: ObserverBlockage[]) => void;
+  private lastBlocked: ObserverBlockage[] = [];
   private readonly publish: (view: ChainView) => void;
   private readonly enqueued = new Set<string>();
   private abortController: AbortController | null = null;
@@ -355,6 +403,7 @@ export class EngineChainObserver {
     this.pollIntervalMs = dependencies.pollIntervalMs ?? 1_000;
     this.sleep = dependencies.sleep ?? defaultSleep;
     this.onError = dependencies.onError ?? (() => undefined);
+    this.onBlocked = dependencies.onBlocked ?? (() => undefined);
     this.publish = dependencies.publish ?? (() => undefined);
     if (!Number.isFinite(this.pollIntervalMs) || this.pollIntervalMs < 100) {
       throw new Error("observer poll interval is invalid");
@@ -363,6 +412,17 @@ export class EngineChainObserver {
 
   get isRunning(): boolean {
     return this.loop !== null;
+  }
+
+  /**
+   * The steps the chain needs and this engine cannot perform, as of the last poll.
+   *
+   * Empty when there is genuinely nothing to do and also when the engine is merely
+   * waiting, so it is reported alongside the round rather than as a status of its
+   * own.
+   */
+  get blocked(): readonly ObserverBlockage[] {
+    return this.lastBlocked;
   }
 
   async poll(): Promise<RelayIntent[]> {
@@ -374,13 +434,25 @@ export class EngineChainObserver {
     this.publish(view);
     const steps = planRelaySteps(view);
     const intents: RelayIntent[] = [];
+    const blocked: ObserverBlockage[] = [];
     for (const step of steps) {
       const intent = await materializeIntent(step, view, this.seed);
-      if (intent === null || this.enqueued.has(intent.idempotencyKey)) continue;
+      if (intent === null) {
+        // A step the chain needs and this engine cannot perform. It used to be
+        // dropped without a word, every second, forever: the observer stayed
+        // healthy, the stream stayed live, the round never advanced, and nothing
+        // anywhere said why. A stall that looks like idleness is the worst kind to
+        // debug, so the reason is recorded and reported instead.
+        blocked.push(describeBlockage(step, view));
+        continue;
+      }
+      if (this.enqueued.has(intent.idempotencyKey)) continue;
       await this.enqueue(intent);
       this.enqueued.add(intent.idempotencyKey);
       intents.push(intent);
     }
+    this.lastBlocked = blocked;
+    if (blocked.length > 0) this.onBlocked(blocked);
     return intents;
   }
 

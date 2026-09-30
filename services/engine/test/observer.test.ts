@@ -418,3 +418,131 @@ describe("seed candidate source", () => {
     ]);
   });
 });
+
+describe("observer blockage reporting", () => {
+  /**
+   * A house with no active round, so the observer always wants to commit one, and a
+   * seed source that cannot supply the index the house is sitting on. That is the
+   * exact shape of a local stack whose seed file covers a different range than the
+   * batch committed on chain.
+   */
+  function stalledDependencies() {
+    const house = {
+      version: 1,
+      bump: 255,
+      vaultBump: 252,
+      mintBump: 254,
+      authority: "authority",
+      minRoundDurationSeconds: 3n,
+      finalizationTimeoutSeconds: 120n,
+      activeRoundId: 0n,
+      hasActiveRound: false,
+      nextRoundId: 13n,
+      processing: false,
+      batchInitialized: true,
+      batchStartIndex: 12n,
+      batchNextIndex: 13n,
+      batchEndIndex: 14n,
+      batchDepth: 1,
+      batchTreeSize: 2n,
+      batchLeafCount: 2n,
+      lockedSol: 0n,
+      reservedPayout: 0n,
+      totalDeposited: 0n,
+      totalWithdrawn: 0n,
+      totalStake: 0n,
+      totalPayout: 0n,
+      totalRefunded: 0n,
+      housePnl: 0n,
+    };
+    const view = {
+      house: house as never,
+      round: null,
+      bets: [],
+      unixSeconds: 1_000,
+    };
+    return {
+      read: async () => view,
+      enqueue: () => undefined,
+      seed: async () => null,
+    };
+  }
+
+  test("reports the seed mismatch instead of silently doing nothing", async () => {
+    const observer = new EngineChainObserver(stalledDependencies() as never);
+    const intents = await observer.poll();
+    // Nothing is enqueued, which is correct, but the reason is not left implicit.
+    expect(intents).toEqual([]);
+    expect(observer.blocked).toHaveLength(1);
+    expect(observer.blocked[0]?.step).toBe("commit_game_round");
+    expect(observer.blocked[0]?.roundId).toBe("13");
+  });
+
+  test("names both ranges so it is clear which number is wrong", async () => {
+    const observer = new EngineChainObserver(stalledDependencies() as never);
+    await observer.poll();
+    const reason = observer.blocked[0]?.reason ?? "";
+    // The house cursor and the committed batch range, so the mismatch is legible
+    // without reading the chain again.
+    expect(reason).toContain("13");
+    expect(reason).toContain("12");
+    expect(reason).toContain("14");
+  });
+
+  test("calls onBlocked so the operator can see it", async () => {
+    const seen: unknown[] = [];
+    const observer = new EngineChainObserver({
+      ...stalledDependencies(),
+      onBlocked: (blocked: unknown) => seen.push(blocked),
+    } as never);
+    await observer.poll();
+    expect(seen).toHaveLength(1);
+  });
+
+  test("reports nothing blocked when the chain needs no action", async () => {
+    // An empty batch is not a blockage: there is genuinely nothing to do, and
+    // calling that a fault would train the operator to ignore the signal.
+    const deps = stalledDependencies();
+    const observer = new EngineChainObserver({
+      ...deps,
+      read: async () => ({ house: null, round: null, bets: [], unixSeconds: 1_000 }),
+    } as never);
+    const intents = await observer.poll();
+    expect(intents).toEqual([]);
+    expect(observer.blocked).toEqual([]);
+  });
+
+  test("clears the blockage once the seed becomes available", async () => {
+    const deps = stalledDependencies();
+    const enqueued: unknown[] = [];
+    let available = false;
+    const observer = new EngineChainObserver({
+      ...deps,
+      enqueue: (intent: unknown) => {
+        enqueued.push(intent);
+      },
+      // The candidate has to start at the house cursor. One that starts anywhere
+      // else is refused, which is the same mismatch this whole report is about.
+      seed: async () =>
+        available
+          ? ({
+              root: new Uint8Array(32),
+              commitment: new Uint8Array(32),
+              preimage: new Uint8Array(32),
+              proof: [],
+              startIndex: 13n,
+              leafCount: 2n,
+              depth: 1,
+              bettingDurationSeconds: 120n,
+            } as never)
+          : null,
+    } as never);
+    await observer.poll();
+    expect(observer.blocked).toHaveLength(1);
+    expect(enqueued).toHaveLength(0);
+    available = true;
+    await observer.poll();
+    expect(observer.blocked).toEqual([]);
+    expect(enqueued).toHaveLength(1);
+  });
+});

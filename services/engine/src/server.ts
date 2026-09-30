@@ -62,6 +62,15 @@ export function createEngineServer(
           ok: true,
           service: "engine",
           chainObserver: observerRuntime?.observer.isRunning ?? false,
+          // A healthy observer with nothing to do and a healthy observer that
+          // cannot act look identical from outside, so the difference is reported
+          // rather than left to be discovered from a round that never opens.
+          blocked:
+            observerRuntime?.observer.blocked.map((entry) => ({
+              step: entry.step,
+              roundId: entry.roundId,
+              reason: entry.reason,
+            })) ?? [],
         });
       }
       if (url.pathname === "/snapshot") {

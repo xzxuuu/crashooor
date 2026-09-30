@@ -132,6 +132,16 @@ export async function createObserverRuntimeFromEnv(
     enqueue: intake,
     pollIntervalMs: optionalNumber(env, "ENGINE_OBSERVER_POLL_MS"),
     seed,
+    onBlocked: (blocked) => {
+      // Printed rather than only recorded, because the operator running the local
+      // stack has no other way to learn that the engine is refusing to act. The
+      // observer keeps reporting itself healthy in this state.
+      for (const entry of blocked) {
+        console.warn(
+          `[engine] cannot ${entry.step}${entry.roundId === null ? "" : ` round ${entry.roundId}`}: ${entry.reason}`,
+        );
+      }
+    },
     publish: (view) => publisher(view),
   });
   return {
