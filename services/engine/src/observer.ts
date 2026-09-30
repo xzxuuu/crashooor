@@ -32,6 +32,15 @@ export type ChainView = {
    */
   vaultLamports?: bigint;
   hsolSupply?: bigint;
+  /**
+   * The slot the vault balance was observed at.
+   *
+   * It is taken from the balance read's own context rather than fetched separately,
+   * so the slot always describes the exact snapshot the numbers were read at. Two
+   * independent reads can land in different slots and report a slot that matches
+   * neither.
+   */
+  slot?: bigint | null;
 };
 
 export type RelayIntent = {

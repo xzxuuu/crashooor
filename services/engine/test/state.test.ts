@@ -243,3 +243,36 @@ describe("round controller", () => {
     expect(snapshot.seedCommitment[0]).toBe(1);
   });
 });
+
+describe("bankroll observation", () => {
+  test("reports no vault until a chain read actually supplies one", () => {
+    // The projection starts at zero and zero is a real balance, so nothing in the
+    // numbers themselves can say whether they were read or assumed. A fresh engine
+    // that published them anyway claimed an emptied house, and the web app renders
+    // null as an em dash precisely so that case is visible.
+    const controller = new RoundController({ requireMerkleProof: false, now: () => 1_000 });
+    const projection = controller.bankrollProjection;
+    expect(projection.vaultObserved).toBe(false);
+    expect(projection.supplyObserved).toBe(false);
+  });
+
+  test("records the vault as observed once a read supplies it", () => {
+    const controller = new RoundController({ requireMerkleProof: false, now: () => 1_000 });
+    controller.applyBankroll({ vaultLamports: 18_490_650_240n, vaultObserved: true });
+    expect(controller.bankrollProjection.vaultObserved).toBe(true);
+    expect(controller.bankrollProjection.vaultLamports).toBe(18_490_650_240n);
+    // The supply was not part of that read, so it must stay unobserved rather than
+    // inherit the vault's freshness.
+    expect(controller.bankrollProjection.supplyObserved).toBe(false);
+  });
+
+  test("a read that fails leaves an earlier observation standing", () => {
+    // A later failed poll must not wipe a number that was genuinely observed, and
+    // must not claim a fresh one either.
+    const controller = new RoundController({ requireMerkleProof: false, now: () => 1_000 });
+    controller.applyBankroll({ vaultLamports: 7n, vaultObserved: true });
+    controller.applyBankroll({ vaultObserved: false });
+    expect(controller.bankrollProjection.vaultLamports).toBe(7n);
+    expect(controller.bankrollProjection.vaultObserved).toBe(false);
+  });
+});

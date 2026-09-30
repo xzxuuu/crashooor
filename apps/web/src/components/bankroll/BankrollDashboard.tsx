@@ -176,7 +176,15 @@ export function BankrollDashboard() {
               Bankroll dashboard
             </h1>
             <p className="mt-1 text-sm text-ink-muted">
-              Read-only metrics refresh from the selected Solana cluster.
+              {/*
+                This used to say the metrics were read-only unconditionally, which
+                stopped being true the moment the stream went live and the page became
+                writable. A caption that contradicts the controls under it is worse
+                than no caption, because it makes a working button look broken.
+              */}
+              {readOnly
+                ? "Read-only metrics refresh from the selected Solana cluster."
+                : "Live metrics from the selected Solana cluster. Connect a matching wallet to deposit or withdraw."}
             </p>
           </div>
           <div className="text-right text-xs text-ink-muted">

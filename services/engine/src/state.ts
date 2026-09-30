@@ -84,6 +84,26 @@ export class RoundController {
   private bankroll = {
     vaultLamports: 0n,
     hsolSupplyLamports: 0n,
+    /**
+     * The slot the vault balance above was observed at, or null when the numbers
+     * have not been read from the chain yet.
+     *
+     * It is null rather than zero on purpose: a slot of zero is not a slot, and the
+     * web app shows the slot beside every bankroll figure, so a fabricated one would
+     * read as a real observation at the start of the chain.
+     */
+    observedSlotLamports: null as bigint | null,
+    /**
+     * Whether the figures above came from a real chain read.
+     *
+     * They start at zero, and zero is a real balance, so the numbers alone cannot
+     * tell a house that has been read and is empty from one that has never been
+     * read at all. Reporting the second as the first is how a fresh engine claimed
+     * an emptied house, so these flags carry the difference and the stream publishes
+     * null rather than a number it does not have.
+     */
+    vaultObserved: false,
+    supplyObserved: false,
     lockedLamports: 0n,
     reservedPayoutLamports: 0n,
     totalDepositedLamports: 0n,

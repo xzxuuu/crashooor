@@ -359,13 +359,17 @@ export class EngineRuntime {
     const available =
       bankroll.vaultLamports - bankroll.lockedLamports - bankroll.reservedPayoutLamports;
     return {
-      vault: bankroll.vaultLamports.toString(),
-      mint: bankroll.hsolSupplyLamports.toString(),
+      // Null means the chain has not answered yet. Zero would claim an emptied
+      // house, and the web app renders null as an em dash precisely so the two are
+      // never confused.
+      vault: bankroll.vaultObserved ? bankroll.vaultLamports.toString() : null,
+      mint: bankroll.supplyObserved ? bankroll.hsolSupplyLamports.toString() : null,
       available: (available > 0n ? available : 0n).toString(),
       locked: bankroll.lockedLamports.toString(),
       reserved: bankroll.reservedPayoutLamports.toString(),
       total: bankroll.vaultLamports.toString(),
-      slot: null,
+      slot:
+        bankroll.observedSlotLamports === null ? null : bankroll.observedSlotLamports.toString(),
     };
   }
 

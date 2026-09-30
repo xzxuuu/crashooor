@@ -94,7 +94,8 @@ export class ChainStateReader {
     const settled = await Promise.allSettled([this.readVault(), this.readHsolSupply()]);
     const [vault, mint] = settled;
     if (vault.status === "fulfilled" && vault.value !== undefined) {
-      view.vaultLamports = vault.value;
+      view.vaultLamports = vault.value.lamports;
+      view.slot = vault.value.slot;
     }
     if (mint.status === "fulfilled" && mint.value !== undefined) {
       view.hsolSupply = mint.value;
@@ -124,7 +125,7 @@ export class ChainStateReader {
    * Read with getBalance rather than getAccountInfo, because the account reader
    * returns only the data bytes and the balance is the field that matters here.
    */
-  private async readVault(): Promise<bigint | undefined> {
+  private async readVault(): Promise<{ lamports: bigint; slot: bigint | null } | undefined> {
     const [address] = await deriveHouseBankrollVault();
     const getBalance = this.rpc.getBalance;
     if (getBalance === undefined) return undefined;
@@ -133,9 +134,13 @@ export class ChainStateReader {
     // key and returns the inner balance, so this must not read `.value` a second
     // time, which is what made the vault balance come back undefined even though
     // the call was succeeding.
+    const slot = (response as { context?: { slot?: unknown } }).context?.slot;
     const balance = unwrap<bigint | null>(response);
     if (balance === null || balance === undefined) return undefined;
-    return balance;
+    return {
+      lamports: balance,
+      slot: typeof slot === "bigint" || typeof slot === "number" ? BigInt(slot) : null,
+    };
   }
 
   /**

@@ -197,7 +197,14 @@ export async function readWithdrawal(
   });
   if (!account.exists) return null;
   assertProgramAccount(account, "Withdrawal request account");
-  return decodeAccount("WithdrawalRequest", account.data) as DecodedWithdrawalRequest;
+  const request = decodeAccount("WithdrawalRequest", account.data) as DecodedWithdrawalRequest;
+  // Same reasoning as the bet read: the derived address commits to this owner, and
+  // a decoder that disagrees about the layout must fail here rather than hand back a
+  // cooldown and an amount that belong to somebody else's request.
+  if (request.version !== 1 || String(request.owner) !== owner) {
+    throw new Error("Withdrawal request identity is invalid");
+  }
+  return request;
 }
 
 export async function readUserBet(
@@ -214,7 +221,15 @@ export async function readUserBet(
   });
   if (!account.exists) return null;
   assertProgramAccount(account, "User bet account");
-  return decodeAccount("UserBet", account.data) as DecodedUserBet;
+  const bet = decodeAccount("UserBet", account.data) as DecodedUserBet;
+  // The address was derived from this round and this owner, so the contents are
+  // expected to name them too. The check is not redundant: it is what makes a
+  // decoder that is wrong about a field layout fail loudly instead of reporting a
+  // plausible bet belonging to somebody else.
+  if (bet.version !== 1 || bet.roundId !== roundId || String(bet.player) !== owner) {
+    throw new Error("User bet identity is invalid");
+  }
+  return bet;
 }
 
 export async function readRound(

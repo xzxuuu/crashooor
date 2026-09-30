@@ -107,6 +107,46 @@ describe("chain state reader", () => {
     expect(view.unixSeconds).toBe(1_000);
   });
 
+  test("reports the vault balance with the slot it was actually read at", async () => {
+    // The slot has to come from the balance read's own context. Fetching it
+    // separately can land in a different slot and describe a moment the numbers
+    // were never observed at, and the web app prints it beside every figure.
+    const reader = new ChainStateReader({
+      getAccountInfo: () => ({ send: async () => ({ context: { slot: 4_242n }, value: null }) }),
+      getProgramAccounts: () => ({
+        send: async () => ({ context: { slot: 4_242n }, value: [] }),
+      }),
+      getBalance: () => ({
+        send: async () => ({ context: { slot: 4_242n }, value: 18_490_650_240n }),
+      }),
+    } as unknown as ChainRpcPort);
+    const view = await reader.read();
+    expect(view.vaultLamports).toBe(18_490_650_240n);
+    expect(view.slot).toBe(4_242n);
+  });
+
+  test("reports no slot when the balance read carries no context", async () => {
+    // Null rather than zero: a slot of zero is not a slot, and the UI shows it
+    // beside the bankroll figures as though it were an observation.
+    const reader = new ChainStateReader({
+      getAccountInfo: () => ({ send: async () => ({ context: { slot: 1n }, value: null }) }),
+      getProgramAccounts: () => ({ send: async () => ({ context: { slot: 1n }, value: [] }) }),
+      getBalance: () => ({ send: async () => ({ value: 5n }) }),
+    } as unknown as ChainRpcPort);
+    const view = await reader.read();
+    expect(view.vaultLamports).toBe(5n);
+    expect(view.slot).toBeNull();
+  });
+
+  test("omits the vault balance entirely when the client cannot read one", async () => {
+    // An absent balance is honest; a zero is not, and reporting zero for an
+    // unread vault would read as an emptied house.
+    const reader = new ChainStateReader(stubRpc());
+    const view = await reader.read();
+    expect(view.vaultLamports).toBeUndefined();
+    expect(view.slot).toBeUndefined();
+  });
+
   test("falls back to the local clock when the clock sysvar is unreadable", async () => {
     const before = Math.floor(Date.now() / 1000);
     const reader = new ChainStateReader({

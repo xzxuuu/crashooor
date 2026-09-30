@@ -45,6 +45,9 @@ export function createEngineServer(
       housePnlLamports: house.housePnl,
       ...(view.vaultLamports === undefined ? {} : { vaultLamports: view.vaultLamports }),
       ...(view.hsolSupply === undefined ? {} : { hsolSupplyLamports: view.hsolSupply }),
+      ...(view.slot === undefined ? {} : { observedSlotLamports: view.slot }),
+      vaultObserved: view.vaultLamports !== undefined,
+      supplyObserved: view.hsolSupply !== undefined,
     });
   });
   observerRuntime?.observer.start();
