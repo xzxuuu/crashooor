@@ -30,11 +30,12 @@
     "smoke:local": "bash scripts/local-e2e.sh",
     "smoke:relayer": "bun run scripts/relayer-e2e.ts",
     "check:rust": "cargo fmt --all -- --check && cargo test --workspace --locked && cargo clippy --workspace --all-targets -- -D warnings",
+    "check:browser-safety": "bun run scripts/check-browser-safety.ts",
     "check:idl": "bun run scripts/check-idl.ts",
     "check:program": "bun run scripts/check-program.ts",
     "check:deploy": "bun run scripts/check-deploy.ts",
     "deploy:program": "bun run scripts/deploy-program.ts",
-    "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:idl && bun run check:program && bun run check:deploy",
+    "check": "bun run check:secrets && bun run typecheck && bun run typecheck:web && bun run lint && bun run test && bun run check:rust && bun run check:browser-safety && bun run check:idl && bun run check:program && bun run check:deploy",
     "smoke:ops-rehearsal": "bun run scripts/rehearse-ops.ts",
     "smoke:withdrawal-rehearsal": "bun run scripts/rehearse-withdrawal.ts",
     "smoke:rehearsal": "SMOKE_PHASE=rehearsal bash scripts/local-e2e.sh",
@@ -50,6 +51,7 @@
     "@biomejs/biome": "2.5.14",
     "@types/bun": "1.4.2",
     "litesvm": "^1.4.1",
+    "playwright": "^1.63.0",
     "typescript": "5.9.3"
   }
 }

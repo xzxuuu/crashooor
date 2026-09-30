@@ -1,6 +1,13 @@
 "use client";
 
-import { withdrawalCooldownSeconds } from "@crashooor/protocol";
+// Imported from the submodule, not the package root. The root re-exports
+// ./crypto, which imports node:crypto, and bundling that into a browser throws
+// "Synchronous Node crypto is unavailable in the browser" the moment anything
+// touches it. That took the whole bankroll page down with it, because the error
+// escaped as an unhandled rejection and the page rendered its failure state
+// instead of the table. The submodule has no node dependency, so this is safe in
+// both environments.
+import { withdrawalCooldownSeconds } from "@crashooor/protocol/withdrawal";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useEffect, useMemo, useState } from "react";
 import { TransactionStatus } from "@/components/game/TransactionStatus";
