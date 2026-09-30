@@ -16,6 +16,7 @@
     "test:protocol": "bun test packages/protocol/test",
     "test:chain": "bun test packages/chain/test",
     "test:web": "bun test apps/web/test",
+    "test:onchain": "RUN_ONCHAIN_TESTS=1 bun test apps/web/test/round-verification.test.ts",
     "test:engine": "bun test services/engine/test",
     "test:relayer": "bun test services/relayer/test",
     "test:goldens": "bun test packages/protocol/test/outcome.test.ts packages/chain/test/chain.test.ts",

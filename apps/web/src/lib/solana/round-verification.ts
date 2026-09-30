@@ -7,6 +7,14 @@ export type RoundTransactionMetadata = {
   slot: bigint;
   kind: "commit" | "reveal" | "other";
   blockTime: number | null;
+  /**
+   * Set when the transaction could not be fetched, most often because the public
+   * RPC rate limited the read. It is reported rather than dropped, because a
+   * silently shorter list is indistinguishable from a round that did fewer things,
+   * and a user checking whether the house revealed a seed is exactly the person
+   * who must not be shown a confident list that is missing entries.
+   */
+  unreadable: string | null;
 };
 
 export type RoundVerificationRead = {
@@ -27,9 +35,16 @@ function record(value: unknown): JsonRecord | null {
 function signatureEntries(
   value: unknown,
 ): Array<{ signature: string; slot: bigint; err: unknown }> {
+  // The kit returns a bare array for this method, not a `{ value }` envelope, and
+  // reading only `.value` silently produced an empty list. Every round the app was
+  // asked to verify therefore reported no evidence at all: no commit transaction,
+  // no reveal, nothing. It looked like the house had never acted, which is the
+  // worst possible answer for the one screen whose job is to prove the house did
+  // act. Both shapes are accepted because the RPC layer has returned each of them
+  // across versions.
   const root = record(value);
-  if (!root || !Array.isArray(root.value)) return [];
-  return root.value.flatMap((entry) => {
+  const list = Array.isArray(value) ? value : Array.isArray(root?.value) ? root.value : [];
+  return list.flatMap((entry: unknown) => {
     const item = record(entry);
     if (!item || typeof item.signature !== "string") return [];
     const slot = item.slot;
@@ -76,15 +91,34 @@ async function findTransactions(
           maxSupportedTransactionVersion: 1,
         })
         .send(signal ? { abortSignal: signal } : undefined);
-    } catch {
+    } catch (error) {
+      // Kept in the list, flagged, rather than skipped. The old behaviour dropped
+      // it, so a throttled read shortened the history without saying so.
+      results.push({
+        signature: entry.signature,
+        slot: entry.slot,
+        kind: "other",
+        blockTime: null,
+        unreadable: error instanceof Error ? error.message : "unable to read this transaction",
+      });
       continue;
     }
-    if (transaction === null || transaction === undefined) continue;
+    if (transaction === null || transaction === undefined) {
+      results.push({
+        signature: entry.signature,
+        slot: entry.slot,
+        kind: "other",
+        blockTime: null,
+        unreadable: "transaction not returned by the RPC",
+      });
+      continue;
+    }
     results.push({
       signature: entry.signature,
       slot: entry.slot,
       kind: transactionKind(transaction),
       blockTime: blockTime(transaction),
+      unreadable: null,
     });
   }
   return results;
