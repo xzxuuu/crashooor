@@ -33,6 +33,24 @@ export type ObserverRuntime = {
   observer: EngineChainObserver;
   reconciler: ChainReconciler | null;
   stop: () => Promise<void>;
+  /**
+   * Hands the last chain read to the realtime stream.
+   *
+   * The observer reads the chain and plans relay steps, but before this existed
+   * nothing carried the state it read to the broadcaster. Every snapshot was
+   * served with a zero bankroll and a null slot, the web app saw a stream that was
+   * never live, and every signed control stayed disabled. The server sets this to
+   * the runtime's publisher once it has one, so the wiring lives in one place.
+   */
+  publish: (view: ChainView) => void;
+  /**
+   * Replaces the publisher, and replays the last read to it immediately.
+   *
+   * A read has usually already happened by the time the server attaches, so
+   * without the replay that read would never reach the stream and the UI would sit
+   * on a zero bankroll until the next poll.
+   */
+  onPublisher: (fn: (view: ChainView) => void) => void;
 };
 
 /**
@@ -108,11 +126,25 @@ export async function createObserverRuntimeFromEnv(
               : null;
           },
         });
+  let publisher: (view: ChainView) => void = () => undefined;
   const observer = new EngineChainObserver({
     read,
     enqueue: intake,
     pollIntervalMs: optionalNumber(env, "ENGINE_OBSERVER_POLL_MS"),
     seed,
+    publish: (view) => publisher(view),
   });
-  return { observer, reconciler, stop: () => observer.stop() };
+  return {
+    observer,
+    reconciler,
+    stop: () => observer.stop(),
+    publish: (view) => publisher(view),
+    onPublisher: (fn) => {
+      publisher = fn;
+      // A read may already have happened before the server attached, and that read
+      // would never be published. Replay the last one so the stream is current
+      // immediately rather than only after the next poll.
+      if (latest !== null) fn(latest);
+    },
+  };
 }

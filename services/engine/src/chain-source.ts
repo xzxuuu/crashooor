@@ -5,6 +5,8 @@ import {
   decodeAccount,
   deriveGameRound,
   deriveHouseBankroll,
+  deriveHouseBankrollVault,
+  deriveHsolMint,
   PROGRAM_ADDRESS,
 } from "@crashooor/chain";
 import { createSolanaRpc } from "@solana/kit";
@@ -26,6 +28,16 @@ export type ChainRpcPort = {
   getProgramAccounts: (
     programId: string,
     config: Record<string, unknown>,
+  ) => { send: () => Promise<unknown> };
+  /**
+   * Optional so the ports already wired up keep working. Where it is absent the
+   * vault balance is reported as unavailable rather than as zero, which is the
+   * distinction that matters: a zero vault looks like an empty house, and an
+   * unavailable one looks like a broken stream.
+   */
+  getBalance?: (
+    address: string,
+    config?: { commitment?: string },
   ) => { send: () => Promise<unknown> };
 };
 
@@ -70,6 +82,23 @@ export class ChainStateReader {
   async read(): Promise<ChainView> {
     const house = await this.readHouse();
     const view: ChainView = { house, round: null, bets: [], unixSeconds: await this.unixSeconds() };
+    // The house account has no vault balance and no mint supply, and those are the
+    // two numbers the UI leads with, so they are read from their own accounts.
+    //
+    // Each is settled on its own rather than awaited together. The public devnet
+    // endpoint rate limits aggressively, and a single throttled read in a
+    // Promise.all rejects the pair, which threw out of read() entirely and left the
+    // whole observer poll failing. Reporting one number and omitting the other is
+    // strictly better than reporting neither, and an omitted number is honest where
+    // a zero is not.
+    const settled = await Promise.allSettled([this.readVault(), this.readHsolSupply()]);
+    const [vault, mint] = settled;
+    if (vault.status === "fulfilled" && vault.value !== undefined) {
+      view.vaultLamports = vault.value;
+    }
+    if (mint.status === "fulfilled" && mint.value !== undefined) {
+      view.hsolSupply = mint.value;
+    }
     if (house === null) return view;
     if (!house.hasActiveRound) {
       view.round = await this.readRound(house.nextRoundId);
@@ -87,6 +116,40 @@ export class ChainStateReader {
     const value = unwrap<AccountData | null>(response);
     if (value === null || value === undefined) return null;
     return bytesOf(value.data[0]);
+  }
+
+  /**
+   * The vault's lamport balance.
+   *
+   * Read with getBalance rather than getAccountInfo, because the account reader
+   * returns only the data bytes and the balance is the field that matters here.
+   */
+  private async readVault(): Promise<bigint | undefined> {
+    const [address] = await deriveHouseBankrollVault();
+    const getBalance = this.rpc.getBalance;
+    if (getBalance === undefined) return undefined;
+    const response = await getBalance.call(this.rpc, address, { commitment: "confirmed" }).send();
+    const value = unwrap<{ value: bigint } | null>(response);
+    if (value === null || value === undefined) return undefined;
+    return value.value;
+  }
+
+  /**
+   * The hSOL supply, read from the mint's own account.
+   *
+   * A token mint stores its supply as a u64 little endian at offset 36, after the
+   * mint authority and the decimals option. It is read here rather than derived
+   * from the house, which does not carry it.
+   */
+  private async readHsolSupply(): Promise<bigint | undefined> {
+    const [address] = await deriveHsolMint();
+    const data = await this.readAccount(address);
+    if (data === null || data.byteLength < 44) return undefined;
+    let supply = 0n;
+    for (let index = 0; index < 8; index += 1) {
+      supply |= BigInt(data[36 + index]) << BigInt(8 * index);
+    }
+    return supply;
   }
 
   private async readHouse(): Promise<DecodedHouseBankroll | null> {

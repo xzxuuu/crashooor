@@ -23,6 +23,15 @@ export type ChainView = {
   round: DecodedGameRound | null;
   bets: DecodedUserBet[];
   unixSeconds: number;
+  /**
+   * The vault's lamport balance and the hSOL mint's supply.
+   *
+   * The house account carries neither, so the stream's headline numbers could not
+   * be filled in from it alone and were served as zero. They are read directly
+   * here, where the reader already has an RPC client.
+   */
+  vaultLamports?: bigint;
+  hsolSupply?: bigint;
 };
 
 export type RelayIntent = {
@@ -302,6 +311,20 @@ export type ObserverDependencies = {
   pollIntervalMs?: number;
   sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   onError?: (error: unknown) => void;
+  /**
+   * Publishes what the observer just read, so the realtime stream can carry it.
+   *
+   * This was missing, and it is why the web app could never leave read only. The
+   * observer read the chain correctly and planned the right relay steps, but
+   * nothing handed the state it had read to the broadcaster, so every snapshot was
+   * served with a zero bankroll and a null slot. The app treats anything but a
+   * live stream as read only and disables every signed control, so the whole game
+   * was unplayable through the browser while looking correctly configured.
+   *
+   * The same class of gap as a built instruction with nothing calling it: the
+   * capability existed on both sides and the wire between them did not.
+   */
+  publish?: (view: ChainView) => void;
 };
 
 export class EngineChainObserver {
@@ -311,6 +334,7 @@ export class EngineChainObserver {
   private readonly pollIntervalMs: number;
   private readonly sleep: NonNullable<ObserverDependencies["sleep"]>;
   private readonly onError: (error: unknown) => void;
+  private readonly publish: (view: ChainView) => void;
   private readonly enqueued = new Set<string>();
   private abortController: AbortController | null = null;
   private loop: Promise<void> | null = null;
@@ -322,6 +346,7 @@ export class EngineChainObserver {
     this.pollIntervalMs = dependencies.pollIntervalMs ?? 1_000;
     this.sleep = dependencies.sleep ?? defaultSleep;
     this.onError = dependencies.onError ?? (() => undefined);
+    this.publish = dependencies.publish ?? (() => undefined);
     if (!Number.isFinite(this.pollIntervalMs) || this.pollIntervalMs < 100) {
       throw new Error("observer poll interval is invalid");
     }
@@ -333,6 +358,11 @@ export class EngineChainObserver {
 
   async poll(): Promise<RelayIntent[]> {
     const view = await this.read();
+    // Published before anything else can fail, so a step that is refused still
+    // leaves the stream current. Publishing last would mean a relayer that rejects
+    // a step silently holds the UI at the previous round, which looks like a stuck
+    // chain rather than a refused action.
+    this.publish(view);
     const steps = planRelaySteps(view);
     const intents: RelayIntent[] = [];
     for (const step of steps) {

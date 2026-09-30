@@ -23,6 +23,30 @@ export function createEngineServer(
   options: EngineServerOptions = {},
 ): EngineServer {
   const observerRuntime = options.observerRuntime ?? null;
+  // Hand the observer's reads to the controller so the realtime stream carries the
+  // chain's actual state. This is the link that was missing: the observer read the
+  // chain and planned the right steps, but nothing told the broadcaster, so every
+  // snapshot was a zero bankroll with a null slot, the app never saw a live stream,
+  // and it disabled every signed control as read only.
+  observerRuntime?.onPublisher?.((view) => {
+    const house = view.house;
+    if (house === null) return;
+    // Only fields the house account actually carries are mapped. It holds no
+    // vault balance and no mint supply, so those two are left alone here: they are
+    // read from the vault and the mint directly by the chain reader, and writing
+    // them from a value that does not exist would be inventing one.
+    runtime.controller.applyBankroll({
+      lockedLamports: house.lockedSol,
+      reservedPayoutLamports: house.reservedPayout,
+      totalDepositedLamports: house.totalDeposited,
+      totalStakeLamports: house.totalStake,
+      totalPaidLamports: house.totalPayout,
+      totalRefundedLamports: house.totalRefunded,
+      housePnlLamports: house.housePnl,
+      ...(view.vaultLamports === undefined ? {} : { vaultLamports: view.vaultLamports }),
+      ...(view.hsolSupply === undefined ? {} : { hsolSupplyLamports: view.hsolSupply }),
+    });
+  });
   observerRuntime?.observer.start();
   const server = Bun.serve<SocketData>({
     hostname: options.hostname ?? "127.0.0.1",
