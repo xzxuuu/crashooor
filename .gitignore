@@ -22,9 +22,11 @@ dist/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+runtime/browser-burner-keypair.json
 runtime/
 seed-data/
-**/runtime/
+**/runtime/browser-burner-keypair.json
+runtime/
 **/seed-data/
 **/generated-local-data/
 *.local.json
