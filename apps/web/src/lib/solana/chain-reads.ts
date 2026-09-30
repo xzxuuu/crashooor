@@ -23,6 +23,7 @@ import {
   fetchMaybeMint,
   fetchMaybeToken,
   findAssociatedTokenPda,
+  type Mint,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
 import { formatIntegerRatio } from "@/lib/format/amount";
@@ -57,6 +58,41 @@ function assertProgramAccount(account: { programAddress: string }, name: string)
   }
 }
 
+/**
+ * The hSOL mint must be a real, program controlled SPL mint.
+ *
+ * It is deliberately not checked with assertProgramAccount. An SPL mint is owned by
+ * the token program, never by the program that controls it, so requiring our own
+ * program id here rejected the one correct mint on devnet and made every balance
+ * read fail. What actually makes the mint safe is the same set of conditions the
+ * program enforces in validate_mint_account: the token program owns it, it has nine
+ * decimals to match the lamport ratio, our house PDA is the mint authority so
+ * nothing else can mint, and there is no freeze authority so a holder can never be
+ * locked out of their own position.
+ */
+export function assertHsolMint(
+  account: { programAddress: Address; data: Mint },
+  houseAddress: string,
+): void {
+  if (String(account.programAddress) !== TOKEN_PROGRAM_ADDRESS) {
+    throw new Error("hSOL mint account is not owned by the SPL token program");
+  }
+  const mint = account.data;
+  if (mint.decimals !== 9) {
+    throw new Error("hSOL mint decimals are not 9");
+  }
+  if (!mint.isInitialized) {
+    throw new Error("hSOL mint is not initialized");
+  }
+  const authority = mint.mintAuthority;
+  if (authority.__option !== "Some" || String(authority.value) !== houseAddress) {
+    throw new Error("hSOL mint authority is not the house account");
+  }
+  if (mint.freezeAuthority.__option === "Some") {
+    throw new Error("hSOL mint has a freeze authority, holders could be locked out");
+  }
+}
+
 export async function readCanonicalBankroll(
   rpcUrl: string,
   signal?: AbortSignal,
@@ -87,7 +123,7 @@ export async function readCanonicalBankroll(
     };
   }
   assertProgramAccount(houseAccount, "House account");
-  assertProgramAccount(mintAccount, "hSOL mint account");
+  assertHsolMint(mintAccount, String(housePda[0]));
   const house = decodeAccount("HouseBankroll", houseAccount.data);
   if (house.version !== 1) throw new Error("House account version is unsupported");
   const hsolSupply = mintAccount.data.supply;

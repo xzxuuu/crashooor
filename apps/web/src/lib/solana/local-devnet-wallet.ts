@@ -78,6 +78,37 @@ export class LocalDevnetWalletAdapter extends EventEmitter {
 
   #keypair: Keypair | null = null;
 
+  /**
+   * The Wallet Standard account, which is where a real wallet publishes its chain.
+   *
+   * The app reads the connected wallet's chain to decide whether a signature may be
+   * sent, and useWallet's context value does not carry a `chain` property, so the
+   * only place a chain can come from is this. Without it the chain is unknown, an
+   * unknown chain is not a match, and every signed control stays disabled with
+   * nothing to say why.
+   */
+  get standard(): {
+    version: "1.0";
+    features: Record<string, unknown>;
+    accounts: Array<{ address: string; label?: string; chains: readonly { id: string }[] }>;
+  } | null {
+    if (this.publicKey === null) return null;
+    return {
+      version: "1.0",
+      features: {
+        "solana:signAndSendTransaction": { signTransaction: this.signTransaction.bind(this) },
+        "solana:signTransaction": { signTransaction: this.signTransaction.bind(this) },
+      },
+      accounts: [
+        {
+          address: this.publicKey.toBase58(),
+          label: "Local devnet keypair",
+          chains: this.chain === null ? [] : [{ id: this.chain }],
+        },
+      ],
+    };
+  }
+
   async autoConnect(): Promise<void> {
     // autoConnect must not prompt. The app enables it, and silently attempting a
     // connection on every load would either fail noisily or appear to connect

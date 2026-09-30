@@ -23,6 +23,7 @@
     "seed:generate": "bun run scripts/generate-seeds.ts",
     "seed:proof": "bun run scripts/generate-proof.ts",
     "seed:manifest": "bun run scripts/generate-manifest.ts",
+    "dev:devnet": "bun run scripts/dev-devnet.ts",
     "dev:engine": "bun run services/engine/src/server.ts",
     "dev:relayer": "bun run services/relayer/src/server.ts",
     "dev:web": "bun run --cwd apps/web dev",

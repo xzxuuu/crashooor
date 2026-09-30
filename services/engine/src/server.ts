@@ -88,6 +88,11 @@ export function createEngineServer(
             ws.send(
               JSON.stringify(protocolHello(clientMessage.client_id, runtime.sequencer.streamId)),
             );
+            // The hello is answered with the hello alone. A client states where it
+            // left off by sending resume next, and the replay that answers it is the
+            // snapshot. Pushing one here as well would shadow that replay, and a
+            // client that resumed from a sequence number would be handed a snapshot
+            // describing the present instead of the events it asked to catch up on.
           } else if (clientMessage.type === "ping") {
             const response: WireEventData = {
               nonce: clientMessage.nonce,

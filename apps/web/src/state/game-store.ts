@@ -442,3 +442,11 @@ export function formatRoundMultiplier(
     BigInt(Math.round(currentMultiplier(round, serverNowMs, offsetMs) * Number(BPS_DENOMINATOR))),
   );
 }
+
+// Development only: the realtime store is otherwise unreachable from outside React,
+// so the one state that decides whether the app will let a user sign is impossible to
+// inspect. Reading it from a browser or a test is how the difference between a live
+// stream and a read only one was found.
+if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
+  (window as unknown as { __crashooorStore?: unknown }).__crashooorStore = useGameStore;
+}

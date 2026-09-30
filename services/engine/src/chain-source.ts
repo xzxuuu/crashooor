@@ -129,9 +129,13 @@ export class ChainStateReader {
     const getBalance = this.rpc.getBalance;
     if (getBalance === undefined) return undefined;
     const response = await getBalance.call(this.rpc, address, { commitment: "confirmed" }).send();
-    const value = unwrap<{ value: bigint } | null>(response);
-    if (value === null || value === undefined) return undefined;
-    return value.value;
+    // getBalance answers with { context, value }. unwrap already sees the `value`
+    // key and returns the inner balance, so this must not read `.value` a second
+    // time, which is what made the vault balance come back undefined even though
+    // the call was succeeding.
+    const balance = unwrap<bigint | null>(response);
+    if (balance === null || balance === undefined) return undefined;
+    return balance;
   }
 
   /**
@@ -194,7 +198,13 @@ export class ChainStateReader {
 }
 
 export function createChainStateReader(rpcUrl: string): ChainStateReader {
-  return new ChainStateReader(
-    createSolanaRpc(rpcUrl as `http://${string}`) as unknown as ChainRpcPort,
-  );
+  const rpc = createSolanaRpc(rpcUrl as `http://${string}`) as unknown as ChainRpcPort;
+  // getBalance is present on the kit client but is not part of the port's declared
+  // shape, so the cast above leaves it invisible to readVault and the vault balance
+  // came back undefined. It is reattached explicitly rather than widening the port,
+  // so every other implementation of the port keeps working unchanged.
+  if (typeof (rpc as { getBalance?: unknown }).getBalance !== "function") {
+    throw new Error(`the RPC client for ${new URL(rpcUrl).host} has no getBalance`);
+  }
+  return new ChainStateReader(rpc);
 }
