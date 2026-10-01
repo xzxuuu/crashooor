@@ -1,3 +1,4 @@
+import type { DecodedGameRound } from "@crashooor/chain";
 import type { ChainView } from "./observer";
 import type { EngineRound, FinalizationObservation, RoundController } from "./state";
 
@@ -44,6 +45,15 @@ export type ReconcilerDependencies = {
   runtime: ReconcilerRuntime;
   read: () => Promise<ChainView>;
   finalizationEvidence: (roundId: bigint) => Promise<FinalizationObservation | null>;
+  /**
+   * Read a round's account by id, or null when it does not exist.
+   *
+   * A read of the chain only returns the active round, so once the house clears it
+   * nothing else says how the round that just finished ended. Deriving that from a
+   * remembered observation instead means depending on having polled at the right
+   * moment during a window a few seconds wide, which is why reveals were being missed.
+   */
+  readRoundById?: (roundId: bigint) => Promise<DecodedGameRound | null>;
   seed?: (commitment: Uint8Array) => Uint8Array | null;
   now?: () => number;
 };
@@ -65,14 +75,17 @@ export class ChainReconciler {
   private readonly read: ReconcilerDependencies["read"];
   private readonly evidence: ReconcilerDependencies["finalizationEvidence"];
   private readonly seedFor: NonNullable<ReconcilerDependencies["seed"]>;
+  private readonly readRoundById: NonNullable<ReconcilerDependencies["readRoundById"]>;
   private readonly now: () => number;
   private lastOutcome: ReconcileOutcome = { steps: ["ignored"], roundId: null };
+  private readonly recentOutcomes: ReconcileOutcome[] = [];
 
   constructor(dependencies: ReconcilerDependencies) {
     this.runtime = dependencies.runtime;
     this.read = dependencies.read;
     this.evidence = dependencies.finalizationEvidence;
     this.seedFor = dependencies.seed ?? (() => null);
+    this.readRoundById = dependencies.readRoundById ?? (async () => null);
     this.now = dependencies.now ?? Date.now;
   }
 
@@ -99,6 +112,11 @@ export class ChainReconciler {
     return this.lastOutcome;
   }
 
+  /** The last few distinct outcomes, oldest first. */
+  get history(): readonly ReconcileOutcome[] {
+    return this.recentOutcomes;
+  }
+
   async reconcileFrom(view: ChainView): Promise<ReconcileOutcome> {
     try {
       // The returned outcome is recorded, not a shared accumulator: most paths here
@@ -106,11 +124,53 @@ export class ChainReconciler {
       // decisions that were in fact made.
       const outcome = await this.apply(view);
       this.lastOutcome = outcome;
+      // Kept for a moment rather than only the last one: the interesting decisions, such
+      // as resolving a round being superseded, happen between polls, so reporting only
+      // the newest outcome loses exactly the ones worth looking at.
+      const signature = `${outcome.roundId ?? "-"}:${outcome.steps.join(",")}`;
+      const previous = this.recentOutcomes.at(-1);
+      if (
+        previous === undefined ||
+        `${previous.roundId ?? "-"}:${previous.steps.join(",")}` !== signature
+      ) {
+        this.recentOutcomes.push(outcome);
+        while (this.recentOutcomes.length > 24) this.recentOutcomes.shift();
+      }
       return outcome;
     } catch (error) {
       this.lastOutcome = { steps: ["failed"], roundId: view.round?.roundId ?? null };
       throw error;
     }
+  }
+
+  /**
+   * Settle a round the chain has already moved past, so its outcome is not lost.
+   *
+   * A round the chain revealed is confirmed from the same evidence the in place path
+   * uses, which is what broadcasts the reveal. A round that was never revealed is
+   * reported as such, and left to the chain, rather than being given an outcome.
+   */
+  private async resolveSuperseded(held: EngineRound, steps: ReconcileStep[]): Promise<void> {
+    const onChain = await this.readRoundById(held.roundId);
+    const seen = onChain === null ? null : String(onChain.state);
+    if (seen !== "Finalized" && seen !== "Completed") {
+      steps.push(seen === "Expired" ? "expired" : "ignored");
+      return;
+    }
+    if (held.phase !== "awaiting_finalization" || !held.finalizationRequested) {
+      // The chain revealed it but this engine never got as far as asking to, so there
+      // is no local finalization to confirm. Saying so beats confirming a round that
+      // never asked, which the controller rejects.
+      steps.push("awaiting_finalization");
+      return;
+    }
+    const observation = await this.evidence(held.roundId);
+    if (observation === null) {
+      steps.push("awaiting_evidence");
+      return;
+    }
+    this.runtime.confirmFinalizedFromChain(observation);
+    steps.push("finalized");
   }
 
   private async apply(view: ChainView): Promise<ReconcileOutcome> {
@@ -125,6 +185,22 @@ export class ChainReconciler {
     }
 
     let current = this.runtime.current;
+    if (current !== null && current.roundId !== round.roundId) {
+      // Before dropping a round the chain has moved past, resolve how it ended.
+      //
+      // The chain's active round is the only one this method looks at, and the observer
+      // commits the next round as soon as the current one settles. So a round that was
+      // finalized on chain could have its whole finalized window skipped between polls:
+      // the round this engine was still holding was simply abandoned, never confirmed,
+      // and so no round_finalized was ever broadcast and no reveal ever reached the
+      // stream for a round the chain had genuinely revealed.
+      //
+      // Resolving it here, while the previous round is still known, is the only place
+      // that has both the round being dropped and the evidence that it landed.
+      if (!["settled", "expired", "finalized", "settling"].includes(current.phase)) {
+        await this.resolveSuperseded(current, steps);
+      }
+    }
     if (current === null || current.roundId !== round.roundId) {
       // The chain's active round is not the one this engine holds, so the local round
       // is over whether or not the controller got to a terminal phase for it. The

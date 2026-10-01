@@ -180,6 +180,18 @@ export class ChainStateReader {
     return decodeAccount("HouseBankroll", data) as DecodedHouseBankroll;
   }
 
+  /**
+   * Read one round's account by id.
+   *
+   * Public because a round's outcome has to be readable after the house stops pointing
+   * at it. A read of the chain only returns the active round, so a round that has just
+   * been superseded cannot be learned about any other way, and everything that depends
+   * on knowing how it ended then depends on having observed it at the right moment.
+   */
+  async readRoundById(roundId: bigint): Promise<DecodedGameRound | null> {
+    return this.readRound(roundId);
+  }
+
   private async readRound(roundId: bigint): Promise<DecodedGameRound | null> {
     const [address] = await deriveGameRound(roundId);
     const data = await this.readAccount(address);

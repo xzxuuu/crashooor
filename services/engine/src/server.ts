@@ -99,6 +99,10 @@ export function createEngineServer(
               roundId: outcome.roundId === null ? null : String(outcome.roundId),
             };
           })(),
+          reconcileRecent: (observerRuntime?.reconciler?.history ?? []).map((entry) => ({
+            steps: entry.steps,
+            roundId: entry.roundId === null ? null : String(entry.roundId),
+          })),
         });
       }
       if (url.pathname === "/snapshot") {

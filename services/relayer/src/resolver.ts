@@ -44,11 +44,22 @@ export const JOB_SIGNER_POLICY: Readonly<Record<JobAction, SignerPolicy>> = {
   withdraw: "player",
 };
 
+/**
+ * Compute unit limits per action.
+ *
+ * finalize_round is at the cap the runtime permits because it is the only action whose
+ * cost depends on the seed batch: it verifies a Merkle proof, so the work grows with the
+ * batch depth, and the depth is configurable well past ten. At 200,000 units a depth ten
+ * reveal ran out of compute and failed on chain as ProgramFailedToComplete, with no
+ * program logs to say so, because the relayer broadcasts without preflight. Every round
+ * then expired instead of being revealed. It runs once per round, so the cap costs
+ * nothing that matters and no batch depth can break it.
+ */
 export const DEFAULT_COMPUTE_UNIT_LIMITS: Readonly<Record<JobAction, number>> = {
   initialize_seed_batch: 120_000,
   commit_game_round: 260_000,
   close_betting: 90_000,
-  finalize_round: 200_000,
+  finalize_round: 1_400_000,
   place_bet: 260_000,
   settle_cashout: 280_000,
   expire_round: 90_000,

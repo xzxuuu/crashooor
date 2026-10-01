@@ -480,3 +480,22 @@ describe("chain resolver integration", () => {
     store.close();
   });
 });
+
+describe("compute unit limits", () => {
+  test("finalize_round has enough compute for the deepest proof the program allows", () => {
+    // finalize_round verifies a Merkle proof, so its cost scales with the batch depth
+    // and the depth is configurable. A limit tuned for shallow batches ran out of
+    // compute on a depth ten reveal and failed on chain as ProgramFailedToComplete with
+    // nothing in the logs to explain it, so every round expired unrevealed.
+    expect(DEFAULT_COMPUTE_UNIT_LIMITS.finalize_round).toBe(1_400_000);
+  });
+
+  test("every limit is inside the range the runtime permits", () => {
+    for (const [action, limit] of Object.entries(DEFAULT_COMPUTE_UNIT_LIMITS)) {
+      expect(Number.isInteger(limit)).toBe(true);
+      expect(limit).toBeGreaterThanOrEqual(1_000);
+      expect(limit).toBeLessThanOrEqual(1_400_000);
+      void action;
+    }
+  });
+});

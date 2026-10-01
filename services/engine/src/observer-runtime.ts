@@ -130,6 +130,7 @@ export async function createObserverRuntimeFromEnv(
               signature: job.signature,
             };
           },
+          readRoundById: (roundId) => reader.readRoundById(roundId),
           seed: (commitment) => {
             const candidate = latestCandidate;
             if (candidate === null) return null;

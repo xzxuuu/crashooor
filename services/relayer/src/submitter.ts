@@ -33,6 +33,29 @@ export type BuildTransactionInput = {
   computeUnitLimit?: number;
 };
 
+/**
+ * A short, stable description of a transaction error as the chain reports it.
+ *
+ * Kept short because it is stored as an error code and compared as one, and because a
+ * whole program's logs would be noise next to the single reason a job failed.
+ */
+export function describeChainError(err: unknown): string {
+  if (typeof err === "string") return err.slice(0, 200);
+  if (err === null || err === undefined) return "transaction_failed";
+  try {
+    // A BigInt replacer, because the chain's error objects carry 64 bit values and
+    // plain JSON.stringify throws on those. That throw was caught and turned straight
+    // back into "transaction_failed", so the very thing this was written to surface
+    // was the thing being lost.
+    const text = JSON.stringify(err, (_key, value: unknown) =>
+      typeof value === "bigint" ? `${value.toString()}n` : value,
+    );
+    return text === undefined ? String(err).slice(0, 200) : text.slice(0, 200);
+  } catch {
+    return String(err).slice(0, 200);
+  }
+}
+
 export class KitTransactionExecutor {
   constructor(private readonly rpc: SolanaRpcPort) {}
 
@@ -235,7 +258,17 @@ export class Relayer {
     }
     const status = statuses[0];
     if (status?.err) {
-      return this.options.store.markFailed(job, "transaction_failed", this.now());
+      // The chain's own reason, not a generic label.
+      //
+      // Every on-chain failure was recorded as "transaction_failed", which says the
+      // transaction failed and nothing about why. A rejected finalize_round is
+      // indistinguishable from a rejected deposit, and the program's custom error code
+      // is the only thing that distinguishes a bad reveal from a bad account from a
+      // timing problem. It cost a long investigation to find this, and any operator
+      // hitting it would have no way to get further.
+      const reason = describeChainError(status.err);
+      console.warn(`[relayer] ${job.action} ${job.idempotencyKey} failed on chain: ${reason}`);
+      return this.options.store.markFailed(job, reason, this.now());
     }
     if (status?.confirmationStatus === "finalized") {
       return this.options.store.markFinalized(job, status.slot ?? 0n, this.now());
