@@ -5,7 +5,7 @@ import {
   proofFromLevels,
   seedCommitment,
 } from "@crashooor/protocol";
-import { RoundController } from "../src";
+import { createEngineRuntime, RoundController } from "../src";
 
 const root = new Uint8Array(32).fill(4);
 const seed = new Uint8Array(32).fill(5);
@@ -274,5 +274,67 @@ describe("bankroll observation", () => {
     controller.applyBankroll({ vaultObserved: false });
     expect(controller.bankrollProjection.vaultLamports).toBe(7n);
     expect(controller.bankrollProjection.vaultObserved).toBe(false);
+  });
+});
+
+describe("finalization evidence", () => {
+  function roundInRunning() {
+    const runtime = createEngineRuntime({ now: () => 1_000 });
+    // A real leaf and proof, so the round is committed and started the same way a
+    // chain round is rather than through a shortcut only this test would take.
+    const levels = buildMerkleLevelsFromCommitments([commitment]);
+    runtime.commitRound({
+      roundId: 1n,
+      seedCommitment: commitment,
+      merkleRoot: merkleRootFromLevels(levels),
+      merkleDepth: 0,
+      merkleTreeSize: 1n,
+      payoutCapLamports: 0n,
+      merkleProof: [],
+      merkleLeafIndex: 0n,
+    });
+    runtime.startRound(seed, 0);
+    // The chain can only confirm a finalization the round actually asked for, and a
+    // round only asks once its crash time has passed.
+    runtime.requestFinalization(10_000_000);
+    return runtime;
+  }
+
+  test("rejects an observation whose signature is absent rather than throwing", () => {
+    // A relayer job that never recorded a signature carries undefined, which used to
+    // sail past a null check and then throw on observation.signature.length, once per
+    // poll, for as long as the round stayed in that state.
+    const runtime = roundInRunning();
+    expect(() =>
+      runtime.confirmFinalizedFromChain({
+        roundId: 1n,
+        instruction: "finalize_round",
+        status: "finalized",
+        signature: undefined as unknown as string,
+      }),
+    ).toThrow("invalid finalization observation");
+  });
+
+  test("rejects an empty signature", () => {
+    const runtime = roundInRunning();
+    expect(() =>
+      runtime.confirmFinalizedFromChain({
+        roundId: 1n,
+        instruction: "finalize_round",
+        status: "finalized",
+        signature: "",
+      }),
+    ).toThrow("invalid finalization observation");
+  });
+
+  test("accepts a real signature", () => {
+    const runtime = roundInRunning();
+    const round = runtime.confirmFinalizedFromChain({
+      roundId: 1n,
+      instruction: "finalize_round",
+      status: "finalized",
+      signature: "5".repeat(88),
+    });
+    expect(round.phase).toBe("finalized");
   });
 });

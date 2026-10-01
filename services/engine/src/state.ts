@@ -288,6 +288,7 @@ export class RoundController {
     if (
       observation.instruction !== "finalize_round" ||
       observation.status !== "finalized" ||
+      typeof observation.signature !== "string" ||
       observation.signature.length === 0
     ) {
       throw new Error("invalid finalization observation");

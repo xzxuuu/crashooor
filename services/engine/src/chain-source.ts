@@ -187,20 +187,61 @@ export class ChainStateReader {
     return decodeAccount("GameRound", data) as DecodedGameRound;
   }
 
+  /**
+   * A round's bets.
+   *
+   * The memcmp filter is asked for first because it is the right way to ask and it is
+   * what a capable endpoint wants. Some endpoints reject it outright: the public
+   * devnet endpoint answers an unfiltered getProgramAccounts and returns
+   * INVALID_PARAMS_WITH_MESSAGE for the same call with a memcmp, which left every
+   * settlement and refund invisible on that endpoint, because those are driven off the
+   * bets this returns.
+   *
+   * So a rejected filter falls back to scanning the program and picking the bets out
+   * here. Decoding is the filter that matters: decodeAccount rejects anything that is
+   * not a UserBet, which is how rounds, the house and withdrawal requests are skipped
+   * without hardcoding a byte offset for a second time. That scan is only affordable
+   * because the program holds a small number of accounts; it is a fallback, not the
+   * preferred path.
+   */
   private async readBets(roundId: bigint): Promise<DecodedUserBet[]> {
+    let accounts: ProgramAccount[];
+    try {
+      accounts = await this.programAccounts([roundIdFilter(roundId)]);
+    } catch (filteredError) {
+      try {
+        accounts = await this.programAccounts([]);
+      } catch {
+        // Neither shape worked, so the bets are unknown. Reporting that as no bets
+        // would be a lie: it would look like a round nobody played.
+        throw filteredError;
+      }
+    }
+    const bets: DecodedUserBet[] = [];
+    for (const entry of accounts) {
+      let decoded: unknown;
+      try {
+        decoded = decodeAccount("UserBet", bytesOf(entry.account.data[0]));
+      } catch {
+        continue;
+      }
+      const bet = decoded as DecodedUserBet;
+      if (bet.roundId === roundId) bets.push(bet);
+    }
+    return bets;
+  }
+
+  private async programAccounts(filters: unknown[]): Promise<ProgramAccount[]> {
     const response = await this.rpc
       .getProgramAccounts(this.programId, {
         encoding: "base64",
         commitment: "confirmed",
-        filters: [roundIdFilter(roundId)],
+        filters,
       })
       .send();
-    const accounts = Array.isArray(response)
+    return Array.isArray(response)
       ? (response as ProgramAccount[])
       : unwrap<ProgramAccount[]>(response);
-    return accounts.map((entry) =>
-      decodeAccount("UserBet", bytesOf(entry.account.data[0])),
-    ) as DecodedUserBet[];
   }
 
   private async unixSeconds(): Promise<number> {

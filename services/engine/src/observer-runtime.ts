@@ -59,6 +59,12 @@ export type ObserverRuntime = {
  * relayer's durable queue. The latest chain view is reused for seed
  * selection so a poll costs one round of account reads.
  */
+/** The house cursor, pulled back out of a reported batch context. */
+function cursorFrom(batch: string | null): string | null {
+  if (batch === null) return null;
+  return /cursor is at index (\d+)/.exec(batch)?.[1] ?? null;
+}
+
 export async function createObserverRuntimeFromEnv(
   env: EngineEnvironment = Bun.env,
   runtime: ReconcilerRuntime | null = null,
@@ -107,7 +113,13 @@ export async function createObserverRuntimeFromEnv(
           read,
           finalizationEvidence: async (roundId) => {
             const job = await readJob(`finalize_round:${roundId}`);
-            if (job === null || job.signature === null) return null;
+            // Any absent signature, not just an explicit null. A job row that has
+            // never recorded one carries undefined, which sailed past the null check
+            // and produced an observation with no signature, and the consumer then
+            // threw on observation.signature.length once per poll.
+            if (job === null || typeof job.signature !== "string" || job.signature.length === 0) {
+              return null;
+            }
             if (job.status !== "finalized" && job.confirmationStatus !== "finalized") {
               return null;
             }
@@ -151,6 +163,19 @@ export async function createObserverRuntimeFromEnv(
         console.warn(
           `[engine] cannot ${entry.step}${entry.roundId === null ? "" : ` round ${entry.roundId}`}: ${entry.reason}`,
         );
+        // A spent or misaligned batch is an operator task, not a fault, and the
+        // numbers alone do not say what to do about it. The seed file also has to
+        // cover the house's cursor, because initialize_seed_batch refuses any start
+        // index other than the cursor, and the file is read once at startup, so the
+        // engine has to be restarted to pick a new one up.
+        const cursor = cursorFrom(entry.batch);
+        if (cursor !== null && entry.reason.includes("seed batch starts at")) {
+          console.warn(
+            `[engine] the committed seed batch no longer reaches the house cursor at ${cursor}. ` +
+              `Regenerate one for that cursor and restart the stack:\n` +
+              `[engine]   bun run scripts/generate-seeds.ts --output ${seedDirectory} --count 64 --dev --start-index ${cursor} --random-master-seed`,
+          );
+        }
       }
     },
     publish: (view) => publisher(view),

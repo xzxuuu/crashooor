@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { deriveHouseBankroll } from "@crashooor/chain";
+import { accountDiscriminator, deriveHouseBankroll } from "@crashooor/chain";
 import { type ChainRpcPort, ChainStateReader } from "../src/chain-source";
 import { EngineChainObserver } from "../src/observer";
 
@@ -43,6 +43,38 @@ function stubRpc(options: StubOptions = {}): ChainRpcPort {
  * Written field by field from the IDL rather than padded, because a wrong offset
  * here would decode into plausible looking nonsense and defeat the test.
  */
+/**
+ * Real UserBet bytes, so the fallback's client side filter is exercised against the
+ * same decode the engine uses rather than a stand in. The round id is written at the
+ * same offset the memcmp filter uses, which is what makes the two paths agree.
+ */
+function encodeUserBetAccount(roundId: bigint): string {
+  const data = new Uint8Array(79);
+  data.set(accountDiscriminator("UserBet"), 0);
+  const view = new DataView(data.buffer);
+  let o = 8;
+  view.setUint8(o, 1);
+  o += 1; // version
+  view.setUint8(o, 254);
+  o += 1; // bump
+  view.setBigUint64(o, roundId, true);
+  o += 8;
+  // The remaining fields are not what this test is about, and the decoder reads
+  // them as fixed widths from whatever follows.
+  o += 32; // player
+  view.setBigUint64(o, 300_000n, true);
+  o += 8; // stake
+  view.setUint32(o, 20_000, true);
+  o += 4; // auto cashout bps
+  view.setBigUint64(o, 600_000n, true);
+  o += 8; // max payout
+  view.setUint8(o, 4);
+  o += 1; // status Paid
+  view.setBigInt64(o, 0n, true);
+  o += 8; // settled at
+  return Buffer.from(data).toString("base64");
+}
+
 function encodeHouseAccount(options: {
   hasActiveRound: boolean;
   activeRoundId: bigint;
@@ -199,6 +231,73 @@ describe("chain state reader", () => {
     const expected = Buffer.alloc(8);
     expected.writeBigUInt64LE(7n, 0);
     expect(Buffer.from(roundFilter?.memcmp.bytes ?? "", "base64").equals(expected)).toBe(true);
+  });
+
+  test("falls back to an unfiltered scan when the endpoint rejects memcmp", async () => {
+    // The public devnet endpoint answers getProgramAccounts with no filters and
+    // rejects a memcmp one as INVALID_PARAMS. Settlements and refunds are driven off
+    // these bets, so without a fallback they are invisible there rather than merely
+    // slow to appear.
+    const [houseAddress] = await deriveHouseBankroll();
+    const wanted = 13n;
+    const other = 11n;
+    let sawFilter = false;
+    const reader = new ChainStateReader({
+      getAccountInfo: (address: string) => {
+        if (String(address) === String(houseAddress)) {
+          return {
+            send: async () => ({
+              context: { slot: 9n },
+              value: {
+                data: [
+                  encodeHouseAccount({
+                    hasActiveRound: true,
+                    activeRoundId: wanted,
+                    nextRoundId: 14n,
+                  }),
+                  "base64",
+                ],
+              },
+            }),
+          };
+        }
+        return { send: async () => ({ context: { slot: 9n }, value: null }) };
+      },
+      getProgramAccounts: (_program: string, config: Record<string, unknown>) => ({
+        send: async () => {
+          const filters = (config.filters ?? []) as unknown[];
+          if (filters.length > 0) {
+            sawFilter = true;
+            throw new Error("INVALID_PARAMS_WITH_MESSAGE");
+          }
+          return {
+            context: { slot: 9n },
+            value: [
+              { pubkey: "bet", account: { data: [encodeUserBetAccount(wanted), "base64"] } },
+              { pubkey: "other", account: { data: [encodeUserBetAccount(other), "base64"] } },
+              // A round account, which must be skipped rather than crashing the read.
+              {
+                pubkey: "round",
+                account: {
+                  data: [
+                    encodeHouseAccount({
+                      hasActiveRound: true,
+                      activeRoundId: wanted,
+                      nextRoundId: 14n,
+                    }),
+                    "base64",
+                  ],
+                },
+              },
+            ],
+          };
+        },
+      }),
+    } as unknown as ChainRpcPort);
+    const view = await reader.read();
+    expect(sawFilter).toBe(true);
+    expect(view.bets).toHaveLength(1);
+    expect(view.bets[0]?.roundId).toBe(wanted);
   });
 
   test("still reports the house and slot when the bet read is unsupported", async () => {
