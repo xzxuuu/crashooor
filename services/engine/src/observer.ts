@@ -333,10 +333,26 @@ export async function materializeIntent(
     case "finalize_round": {
       if (roundId === null) return null;
       const candidate = await seed();
-      if (candidate === null) return null;
+      if (candidate === null) {
+        // Usually the spent batch: a round committed from the last leaf of a batch has
+        // no leaf left to read once the batch is re-initialized past it, so its seed is
+        // gone for good and the round can only expire. Saying so is the difference
+        // between an operator knowing the round is stranded and not knowing why nothing
+        // is happening to it.
+        onReject?.(
+          `the local seed batch no longer holds the leaf for round ${roundId}, so its seed cannot be revealed`,
+        );
+        return null;
+      }
       const commitment = view.round?.seedCommitment;
-      if (commitment === undefined) return null;
-      if (candidate.preimage.length !== 32) return null;
+      if (commitment === undefined) {
+        onReject?.(`round ${roundId} has no committed seed to reveal`);
+        return null;
+      }
+      if (candidate.preimage.length !== 32) {
+        onReject?.("the local seed for this round is not 32 bytes");
+        return null;
+      }
       // sha256 of the seed, not the merkle leaf hash of it.
       //
       // A round commits sha256(seed) as its seed commitment. The program checks the

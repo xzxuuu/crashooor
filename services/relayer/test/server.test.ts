@@ -78,9 +78,13 @@ describe("relayer HTTP service", () => {
       expect(response.status).toBe(200);
       const body = (await response.json()) as { job: Record<string, unknown> };
       expect(body.job).not.toHaveProperty("signedTransaction");
-      expect(body.job).not.toHaveProperty("signature");
       expect(body.job).not.toHaveProperty("blockhash");
       expect(body.job).not.toHaveProperty("lastValidBlockHeight");
+      // The signature is reported. It is public chain data and the engine needs it as
+      // the evidence that a finalization it requested actually landed; withholding it
+      // left the engine unable to confirm any round, so no reveal was ever broadcast
+      // for rounds the chain had in fact finalized.
+      expect(body.job.signature).toBe("sig");
       expect((body.job.payload as Record<string, unknown>).seed).toBe("[redacted]");
       expect((body.job.payload as Record<string, unknown>).amount).toBe(1);
     } finally {

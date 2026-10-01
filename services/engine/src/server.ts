@@ -83,7 +83,22 @@ export function createEngineServer(
               step: entry.step,
               roundId: entry.roundId,
               reason: entry.reason,
+              batch: entry.batch,
             })) ?? [],
+          // What the last reconcile decided, in order. Reconciling reports the same
+          // success whether it advanced the round or found nothing to do, so a round
+          // that was never confirmed looked identical to one that needed no
+          // confirmation, and the reveal never reaching the stream had no explanation.
+          reconcile: (() => {
+            const outcome = observerRuntime?.reconciler?.outcome;
+            if (outcome === undefined || outcome === null) return null;
+            return {
+              // The round id is a bigint, which JSON.stringify refuses, so it is
+              // carried as a string rather than failing the whole health response.
+              steps: outcome.steps,
+              roundId: outcome.roundId === null ? null : String(outcome.roundId),
+            };
+          })(),
         });
       }
       if (url.pathname === "/snapshot") {

@@ -32,6 +32,7 @@ export type ReconcileStep =
   | "expired"
   | "refunded"
   | "superseded"
+  | "failed"
   | "ignored";
 
 export type ReconcileOutcome = {
@@ -65,6 +66,7 @@ export class ChainReconciler {
   private readonly evidence: ReconcilerDependencies["finalizationEvidence"];
   private readonly seedFor: NonNullable<ReconcilerDependencies["seed"]>;
   private readonly now: () => number;
+  private lastOutcome: ReconcileOutcome = { steps: ["ignored"], roundId: null };
 
   constructor(dependencies: ReconcilerDependencies) {
     this.runtime = dependencies.runtime;
@@ -86,7 +88,32 @@ export class ChainReconciler {
    * which on a rate limited public endpoint was the difference between reconciling
    * and being throttled into failing every second.
    */
+  /**
+   * What the last reconcile did, in the order it decided things.
+   *
+   * Reconciling reports the same success whether it advanced the round or decided
+   * there was nothing to do, so a round that never confirmed was indistinguishable
+   * from one that needed no confirmation. These steps name the stage it stopped at.
+   */
+  get outcome(): ReconcileOutcome {
+    return this.lastOutcome;
+  }
+
   async reconcileFrom(view: ChainView): Promise<ReconcileOutcome> {
+    try {
+      // The returned outcome is recorded, not a shared accumulator: most paths here
+      // return their own step list, so an accumulator would report "did nothing" for
+      // decisions that were in fact made.
+      const outcome = await this.apply(view);
+      this.lastOutcome = outcome;
+      return outcome;
+    } catch (error) {
+      this.lastOutcome = { steps: ["failed"], roundId: view.round?.roundId ?? null };
+      throw error;
+    }
+  }
+
+  private async apply(view: ChainView): Promise<ReconcileOutcome> {
     const steps: ReconcileStep[] = [];
     const house = view.house;
     const round = view.round;
@@ -181,6 +208,18 @@ export class ChainReconciler {
         steps.push("finalization_requested");
         current = this.runtime.current ?? current;
       } catch {
+        steps.push("awaiting_finalization");
+        return { steps, roundId: round.roundId };
+      }
+      // A request that did not take is not a request that was made.
+      //
+      // The runtime swallows why it could not request and returns null, so the round
+      // stays running. Continuing past that point meant confirming a finalization this
+      // round had never asked for, which the controller rejects, so every poll threw
+      // "round finalization was not requested" and no round was ever confirmed: no
+      // round_finalized was broadcast, so no reveal ever reached the stream even
+      // though the chain had finalized it.
+      if (current.phase !== "awaiting_finalization") {
         steps.push("awaiting_finalization");
         return { steps, roundId: round.roundId };
       }

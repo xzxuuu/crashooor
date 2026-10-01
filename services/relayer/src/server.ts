@@ -47,9 +47,20 @@ export type RelayerServerOptions = {
   workerPollIntervalMs?: number;
 };
 
+/**
+ * The job as reported over HTTP.
+ *
+ * The signed transaction, blockhash and block height are withheld because they are
+ * bulky and carry no information a caller acts on. The signature is kept: it is
+ * public chain data, and the engine needs it as the evidence that a finalization it
+ * asked for actually landed. Withholding it left the reconciler unable to confirm
+ * any round, so no round was ever finalized in the engine's own state, no
+ * round_finalized was ever broadcast, and the stream showed no reveal for any round
+ * the chain had in fact finalized.
+ */
 type PublicJob = Omit<
   JobRecord,
-  "payload" | "signature" | "blockhash" | "lastValidBlockHeight" | "signedTransaction"
+  "payload" | "blockhash" | "lastValidBlockHeight" | "signedTransaction"
 > & { payload: Record<string, unknown> };
 
 function redactPayload(value: unknown, key = ""): unknown {
@@ -66,8 +77,7 @@ function redactPayload(value: unknown, key = ""): unknown {
 }
 
 function publicJob(job: JobRecord): PublicJob {
-  const { payload, signature, blockhash, lastValidBlockHeight, signedTransaction, ...output } = job;
-  void signature;
+  const { payload, blockhash, lastValidBlockHeight, signedTransaction, ...output } = job;
   void blockhash;
   void lastValidBlockHeight;
   void signedTransaction;
