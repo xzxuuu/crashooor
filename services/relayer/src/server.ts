@@ -236,6 +236,36 @@ export function createRelayerServer(
         const job = store.get(key);
         return job ? jsonResponse({ job: publicJob(job) }) : errorResponse("job not found", 404);
       }
+      const requeue = url.pathname.match(/^\/jobs\/([^/]+)\/requeue-unknown$/);
+      if (requeue && request.method === "POST") {
+        if (!authorized(request, adminToken))
+          return errorResponse("admin authorization required", 401);
+        let key: string;
+        try {
+          key = decodeURIComponent(requeue[1]);
+        } catch {
+          return errorResponse("invalid job key", 400);
+        }
+        const job = store.get(key);
+        if (!job) return errorResponse("job not found", 404);
+        // Deliberately narrow. This is only for a job whose outcome is unknown, and
+        // only when an operator has reconciled the chain and decided the prior attempt
+        // did not land.
+        //
+        // The system refuses to make this call on its own, which is right: an unknown
+        // outcome on a job that moves money must not be retried automatically, because
+        // it might have landed. But without a way to make the call at all, such a job
+        // is a permanent dead end that only a database edit can clear. This is that
+        // way, and it says in as many words that it is the operator's decision.
+        if (job.status !== "expired_unknown") {
+          return errorResponse(
+            `only an expired-unknown job can be requeued, and this one is ${job.status}`,
+            409,
+          );
+        }
+        const replaced = store.prepareReplacementAfterExpiry(job, Date.now() + 1_000);
+        return jsonResponse({ job: publicJob(replaced), operatorDecision: true });
+      }
       return errorResponse("not found", 404);
     },
   });

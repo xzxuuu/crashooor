@@ -28,6 +28,61 @@ describe("relayer HTTP service", () => {
     }
   });
 
+  test("lets an operator requeue an unknown-outcome job and refuses anything else", async () => {
+    // The system correctly refuses to retry a job whose outcome is unknown, because it
+    // might have moved money. But with no way to make the call, such a job is a
+    // permanent dead end that only a database edit can clear.
+    const store = new JobStore();
+    const server = createRelayerServer(store, 0, { adminToken: "secret" });
+    try {
+      const post = (key: string, path: string) =>
+        fetch(`http://127.0.0.1:${server.port}/jobs/${key}${path}`, {
+          method: "POST",
+          headers: { authorization: "Bearer secret" },
+        });
+
+      store.enqueue({
+        idempotencyKey: "settle_cashout:1:p",
+        action: "settle_cashout",
+        payload: {},
+      });
+      const done = store.get("settle_cashout:1:p");
+      if (!done) throw new Error("expected job");
+      store.markFinalized(done, 9n, 5);
+
+      // A job that succeeded must never be requeued through this door.
+      const refused = await post("settle_cashout%3A1%3Ap", "/requeue-unknown");
+      expect(refused.status).toBe(409);
+
+      store.enqueue({
+        idempotencyKey: "settle_cashout:2:p",
+        action: "settle_cashout",
+        payload: {},
+      });
+      const unknown = store.get("settle_cashout:2:p");
+      if (!unknown) throw new Error("expected job");
+      store.markExpiredUnknown(unknown, 7);
+      expect(store.get("settle_cashout:2:p")?.status).toBe("expired_unknown");
+
+      const unauthorized = await fetch(
+        `http://127.0.0.1:${server.port}/jobs/settle_cashout%3A2%3Ap/requeue-unknown`,
+        { method: "POST" },
+      );
+      expect(unauthorized.status).toBe(401);
+
+      const accepted = await post("settle_cashout%3A2%3Ap", "/requeue-unknown");
+      expect(accepted.status).toBe(200);
+      const body = (await accepted.json()) as {
+        job: { status: string };
+        operatorDecision: boolean;
+      };
+      expect(body.job.status).toBe("retry");
+      expect(body.operatorDecision).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("reports failing jobs in health so a stalled relayer is not called healthy", async () => {
     // A relayer that cannot pay for the accounts it must create reports itself ready
     // while every job fails and the chain quietly stops advancing. That is how an
