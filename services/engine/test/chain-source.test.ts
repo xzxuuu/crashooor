@@ -233,11 +233,65 @@ describe("chain state reader", () => {
     expect(Buffer.from(roundFilter?.memcmp.bytes ?? "", "base64").equals(expected)).toBe(true);
   });
 
+  test("narrows to the bets when the endpoint rejects memcmp but accepts dataSize", async () => {
+    // The public devnet endpoint rejects a memcmp filter and accepts a dataSize one.
+    // Scanning the whole program would work too, but this read runs on every poll and
+    // the account count grows without bound as rounds accumulate, so the narrower
+    // filter is what keeps it affordable: eleven bets instead of every account.
+    const [houseAddress] = await deriveHouseBankroll();
+    const wanted = 13n;
+    const seenFilters: unknown[][] = [];
+    const reader = new ChainStateReader({
+      getAccountInfo: (address: string) => {
+        if (String(address) === String(houseAddress)) {
+          return {
+            send: async () => ({
+              context: { slot: 5n },
+              value: {
+                data: [
+                  encodeHouseAccount({
+                    hasActiveRound: true,
+                    activeRoundId: wanted,
+                    nextRoundId: 14n,
+                  }),
+                  "base64",
+                ],
+              },
+            }),
+          };
+        }
+        return { send: async () => ({ context: { slot: 5n }, value: null }) };
+      },
+      getProgramAccounts: (_program: string, config: Record<string, unknown>) => ({
+        send: async () => {
+          const filters = (config.filters ?? []) as unknown[];
+          seenFilters.push(filters);
+          if (filters.length > 0 && (filters[0] as { memcmp?: unknown }).memcmp !== undefined) {
+            throw new Error("INVALID_PARAMS_WITH_MESSAGE");
+          }
+          return {
+            context: { slot: 5n },
+            value: [
+              { pubkey: "bet", account: { data: [encodeUserBetAccount(wanted), "base64"] } },
+              { pubkey: "other", account: { data: [encodeUserBetAccount(11n), "base64"] } },
+            ],
+          };
+        },
+      }),
+    } as unknown as ChainRpcPort);
+    const view = await reader.read();
+    expect(view.bets).toHaveLength(1);
+    expect(view.bets[0]?.roundId).toBe(wanted);
+    // The memcmp filter is tried first, then dataSize, and never the bare program.
+    expect(seenFilters).toHaveLength(2);
+    expect(((seenFilters[0] ?? [])[0] as { memcmp?: unknown } | undefined)?.memcmp).toBeDefined();
+    expect(((seenFilters[1] ?? [])[0] as { dataSize?: number } | undefined)?.dataSize).toBe(79);
+  });
+
   test("falls back to an unfiltered scan when the endpoint rejects memcmp", async () => {
-    // The public devnet endpoint answers getProgramAccounts with no filters and
-    // rejects a memcmp one as INVALID_PARAMS. Settlements and refunds are driven off
-    // these bets, so without a fallback they are invisible there rather than merely
-    // slow to appear.
+    // Some endpoints reject every filter shape. Reporting that as no bets would be a
+    // lie, and reporting nothing at all loses the refunds and settlements that depend
+    // on these reads, so the whole program is scanned and the bets picked out here.
     const [houseAddress] = await deriveHouseBankroll();
     const wanted = 13n;
     const other = 11n;

@@ -16,6 +16,15 @@ const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111";
 const CLOCK_UNIX_TIMESTAMP_OFFSET = 36;
 const ROUND_ID_OFFSET = 10;
 const ROUND_ID_LENGTH = 8;
+/**
+ * The byte length of a UserBet account.
+ *
+ * Eight byte Anchor discriminator, then version and bump, round_id, player, stake,
+ * auto_cashout_bps, max_payout, status and settled_at. Used only to narrow a scan on
+ * endpoints that refuse a memcmp filter; correctness never depends on it, because every
+ * account it returns is still decoded and a non UserBet is skipped.
+ */
+const USER_BET_ACCOUNT_SIZE = 79;
 
 type AccountData = { data: [string, string] };
 type ProgramAccount = { pubkey: string; account: AccountData };
@@ -220,14 +229,20 @@ export class ChainStateReader {
     let accounts: ProgramAccount[];
     try {
       accounts = await this.programAccounts([roundIdFilter(roundId)]);
-    } catch (filteredError) {
-      try {
-        accounts = await this.programAccounts([]);
-      } catch {
-        // Neither shape worked, so the bets are unknown. Reporting that as no bets
-        // would be a lie: it would look like a round nobody played.
-        throw filteredError;
-      }
+    } catch {
+      // Fall back to a filter the endpoint does accept before scanning everything.
+      //
+      // The public devnet endpoint rejects a memcmp filter but accepts a dataSize one,
+      // which narrows the program to the bets alone: eleven accounts instead of every
+      // account the program ever created. That number grows without bound as rounds
+      // accumulate, and this read runs on every poll, so scanning everything here would
+      // get steadily more expensive for as long as the chain is up.
+      // If even that fails the whole program is scanned and the bets picked out here.
+      // If nothing works the read throws, because reporting an endpoint that cannot
+      // answer as a round nobody played would be a lie.
+      accounts = await this.programAccounts([{ dataSize: USER_BET_ACCOUNT_SIZE }]).catch(() =>
+        this.programAccounts([]),
+      );
     }
     const bets: DecodedUserBet[] = [];
     for (const entry of accounts) {
