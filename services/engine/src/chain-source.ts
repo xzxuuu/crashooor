@@ -9,7 +9,7 @@ import {
   deriveHsolMint,
   PROGRAM_ADDRESS,
 } from "@crashooor/chain";
-import { createSolanaRpc } from "@solana/kit";
+import { createSolanaRpc, getBase58Decoder } from "@solana/kit";
 import type { ChainView } from "./observer";
 
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111";
@@ -68,7 +68,20 @@ function roundIdFilter(roundId: bigint): { memcmp: { offset: number; bytes: stri
     encoded[index] = Number(remaining & 0xffn);
     remaining >>= 8n;
   }
-  return { memcmp: { offset: ROUND_ID_OFFSET, bytes: Buffer.from(encoded).toString("base64") } };
+  // Base58, which is what the RPC's memcmp bytes field is specified to take.
+  //
+  // This was base64, which is not a valid base58 string, so the filter was malformed.
+  // A strict endpoint rejects it outright and a lenient one has nothing sensible to
+  // match, which meant the primary bet read never actually worked anywhere: it only
+  // appeared to work because the unfiltered fallback caught the rejection and scanned
+  // the program instead. Every endpoint was being asked for something it could not
+  // answer.
+  return {
+    memcmp: {
+      offset: ROUND_ID_OFFSET,
+      bytes: getBase58Decoder().decode(encoded),
+    },
+  };
 }
 
 function readUnixSeconds(data: Uint8Array): number | null {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { accountDiscriminator, deriveHouseBankroll } from "@crashooor/chain";
+import { getBase58Decoder } from "@solana/kit";
 import { type ChainRpcPort, ChainStateReader } from "../src/chain-source";
 import { EngineChainObserver } from "../src/observer";
 
@@ -228,9 +229,13 @@ describe("chain state reader", () => {
 
     // The bytes must be round id 7 little endian at that offset, which is what
     // the chain will actually be asked to match.
-    const expected = Buffer.alloc(8);
-    expected.writeBigUInt64LE(7n, 0);
-    expect(Buffer.from(roundFilter?.memcmp.bytes ?? "", "base64").equals(expected)).toBe(true);
+    // The bytes field is base58, which is what the RPC specifies. It was base64,
+    // which is not a decodable base58 string: strict endpoints rejected the filter
+    // outright and the primary bet read never worked anywhere, hidden by the
+    // unfiltered fallback.
+    const expected = new Uint8Array(8);
+    new DataView(expected.buffer).setBigUint64(0, 7n, true);
+    expect(getBase58Decoder().decode(expected)).toBe((roundFilter?.memcmp.bytes ?? "") as string);
   });
 
   test("narrows to the bets when the endpoint rejects memcmp but accepts dataSize", async () => {
