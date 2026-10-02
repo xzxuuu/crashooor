@@ -142,6 +142,17 @@ export function createRelayerServer(
             service: "relayer",
             workerConfigured: ready,
             instructionResolver: options.relayer?.hasInstructionResolver ?? false,
+            // A relayer that cannot pay for an account it has to create reports
+            // itself healthy while the chain quietly stops advancing: the observer
+            // keeps enqueueing, every job fails, and nothing anywhere says so. The
+            // status code is deliberately left alone, because the usual cause is an
+            // empty fee payer and restarting does not fix that.
+            failedJobs: store.countByStatus("failed"),
+            recentFailures: store.recentFailures().map((job) => ({
+              idempotencyKey: job.idempotencyKey,
+              action: job.action,
+              errorCode: job.errorCode,
+            })),
           },
           ready ? 200 : 503,
         );

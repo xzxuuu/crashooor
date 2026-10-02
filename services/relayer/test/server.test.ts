@@ -28,6 +28,42 @@ describe("relayer HTTP service", () => {
     }
   });
 
+  test("reports failing jobs in health so a stalled relayer is not called healthy", async () => {
+    // A relayer that cannot pay for the accounts it must create reports itself ready
+    // while every job fails and the chain quietly stops advancing. That is how an
+    // empty fee payer looks from outside: nothing anywhere says so.
+    const store = new JobStore();
+    const server = createRelayerServer(store, 0);
+    try {
+      const before = (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()) as {
+        failedJobs: number;
+        recentFailures: unknown[];
+      };
+      expect(before.failedJobs).toBe(0);
+      expect(before.recentFailures).toEqual([]);
+
+      store.enqueue({
+        idempotencyKey: "commit_game_round:1",
+        action: "commit_game_round",
+        player: null,
+        payload: {},
+      });
+      const job = store.get("commit_game_round:1");
+      if (!job) throw new Error("expected job");
+      store.markFailed(job, "insufficient_rent");
+
+      const after = (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()) as {
+        failedJobs: number;
+        recentFailures: { action: string; errorCode: string | null }[];
+      };
+      expect(after.failedJobs).toBe(1);
+      expect(after.recentFailures[0]?.action).toBe("commit_game_round");
+      expect(after.recentFailures[0]?.errorCode).toBe("insufficient_rent");
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("protects writes and redacts signed transaction bytes", async () => {
     const store = new JobStore();
     const server = createRelayerServer(store, 0, { adminToken: "secret" });

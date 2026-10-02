@@ -395,6 +395,27 @@ export class JobStore {
     return this.get(job.idempotencyKey) as JobRecord;
   }
 
+  /**
+   * The most recent failures, newest first.
+   *
+   * Bounded on purpose: this feeds the health report, and a relayer that has been
+   * failing keeps every failed job forever, so counting all of them is both unbounded
+   * work and a number that only grows. What matters is that it is failing now and why.
+   */
+  recentFailures(limit = 5): JobRecord[] {
+    const rows = this.query<JobRow>(
+      "SELECT * FROM jobs WHERE status = 'failed' ORDER BY updated_at DESC LIMIT ?",
+    ).all(limit);
+    return rows.map(rowToJob);
+  }
+
+  countByStatus(status: JobStatus): number {
+    const row = this.query<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM jobs WHERE status = ?",
+    ).get(status);
+    return row?.total ?? 0;
+  }
+
   listByStatus(status: JobStatus): JobRecord[] {
     return this.query<JobRow>("SELECT * FROM jobs WHERE status = ? ORDER BY created_at")
       .all(status)

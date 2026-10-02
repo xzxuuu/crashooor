@@ -21,6 +21,7 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
 
 const root = join(import.meta.dir, "..");
 const DEVNET = "https://api.devnet.solana.com";
@@ -91,6 +92,8 @@ const rpcUrl = env("ENGINE_RPC_URL", DEVNET);
 const relayerRpc = env("RELAYER_RPC_URL", rpcUrl);
 const seedDirectory = env("ENGINE_SEED_DIRECTORY", "seed-data/batch-0");
 const authorityPath = env("RELAYER_AUTHORITY_KEYPAIR", "runtime/ops-fee-keypair.json");
+/** Roughly a hundred rounds' worth of rent and fees, so the warning lands early. */
+const AUTHORITY_FLOOR_LAMPORTS = 200_000_000;
 const burnerPath = env("DEVNET_BROWSER_KEYPAIR", "runtime/browser-burner-keypair.json");
 
 await ensureSeedBatch(seedDirectory);
@@ -161,13 +164,59 @@ spawn("web", ["bun", "run", "--cwd", "apps/web", "dev", "--port", webPort], {
   NEXT_PUBLIC_GAME_WS_URL: `ws://127.0.0.1:${env("ENGINE_PORT", "8787")}`,
 });
 
+/**
+ * Warn when the relayer's fee payer cannot afford the accounts it has to create.
+ *
+ * Every round creates a GameRound account, paid for by the relayer authority. When it
+ * runs dry, commit_game_round fails with InsufficientFundsForRent, the chain stops
+ * advancing, and nothing at a glance says why: the engine is healthy, the stream is
+ * live, and the rounds just stop. A few seconds of checking here is cheaper than
+ * finding that out later.
+ */
+async function warnIfAuthorityIsBroke(): Promise<void> {
+  try {
+    // Derive the address from the keypair rather than encoding the keypair bytes.
+    // Base58 over the whole 64 byte file produces a string that is not an address, and
+    // getBalance then answers for nothing, which read as a balance of zero and turned a
+    // 0.006 SOL wallet into a warning about an empty one.
+    const key = (await Bun.file(join(root, authorityPath)).json()) as number[];
+    const signer = await createKeyPairSignerFromBytes(Uint8Array.from(key));
+    const publicKey = String(signer.address);
+    const res = await fetch(relayerRpc, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getBalance",
+        params: [publicKey, { commitment: "confirmed" }],
+      }),
+    });
+    const body = (await res.json()) as { result?: { value?: number } };
+    const lamports = body.result?.value ?? 0;
+    if (lamports >= AUTHORITY_FLOOR_LAMPORTS) return;
+    console.log("");
+    console.log(
+      `dev:devnet: WARNING the relayer authority holds ${(lamports / 1e9).toFixed(6)} SOL.`,
+    );
+    console.log("  Each round creates an account the relayer pays rent for, so rounds will stop");
+    console.log(
+      `  opening with InsufficientFundsForRent once it is spent. Top ${authorityPath} up.`,
+    );
+  } catch {
+    // A preflight that cannot check is not a reason to refuse to start.
+  }
+}
+
 console.log("");
 console.log(`dev:devnet: web        http://localhost:${webPort}`);
 console.log(`dev:devnet: engine    ws://127.0.0.1:${env("ENGINE_PORT", "8787")}`);
 console.log(`dev:devnet: relayer   http://127.0.0.1:${env("RELAYER_PORT", "8788")}`);
 console.log(`dev:devnet: rpc       ${new URL(rpcUrl).host}`);
+await warnIfAuthorityIsBroke();
 console.log("");
 console.log("If the UI says read only, the engine is not reaching a live stream. Check");
+console.log("  curl -s http://127.0.0.1:8787/health   (blocked and last reconcile)");
 console.log("  curl -s http://127.0.0.1:8787/snapshot | head -c 200");
 // Keep this out of the way of the services: a missing file must not look like a
 // configured one, and writing a placeholder is worse than saying it is absent.
