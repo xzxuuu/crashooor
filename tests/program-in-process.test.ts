@@ -26,6 +26,7 @@ import {
   deriveUserBet,
   deriveWithdrawalEscrow,
   deriveWithdrawalRequest,
+  IDL,
   PROGRAM_ADDRESS,
 } from "@crashooor/chain";
 import { chainLeafHash, merkleNode, seedCommitment } from "@crashooor/protocol";
@@ -83,33 +84,18 @@ type result = {
   errorText: string | null;
 };
 
-const ERROR_NAMES: Readonly<Record<number, string>> = {
-  6000: "ZeroAmount",
-  6003: "ValueOutOfRange",
-  6004: "Unauthorized",
-  6005: "HouseBusy",
-  6006: "InvalidVault",
-  6011: "ActiveRoundExists",
-  6012: "ActiveRoundMismatch",
-  6013: "BettingClosed",
-  6014: "BettingStillOpen",
-  6015: "FinalizationTooEarly",
-  6016: "RoundExpired",
-  6017: "RoundNotFinalized",
-  6018: "RoundHasUnsettledBets",
-  6025: "SeedCommitmentMismatch",
-  6026: "SeedBatchAlreadyInitialized",
-  6027: "SeedBatchNotInitialized",
-  6028: "SeedBatchCursorMismatch",
-  6029: "InvalidMerkleProofLength",
-  6030: "InvalidMerklePathBits",
-  6031: "MerkleProofMismatch",
-  6032: "InvalidMerkleRoot",
-  6033: "SeedBatchTooLarge",
-  6043: "InvalidStateTransition",
-  6044: "FinalizationWindowClosed",
-};
-
+/**
+ * Program error names by number, derived from the IDL.
+ *
+ * This was a hand written map, and it had drifted one entry out of step with the IDL,
+ * so the fallback path for naming a custom error was reporting the wrong name for
+ * everything after the first few. Deriving it means it cannot drift again, and a
+ * missing or renamed program error shows up here rather than as a plausible wrong
+ * answer.
+ */
+const ERROR_NAMES: Readonly<Record<number, string>> = Object.fromEntries(
+  IDL.errors.map((entry) => [6000 + entry.code, entry.name]),
+);
 function customError(error: unknown, logs: string[]): { name: string; code: number } | null {
   for (const line of logs) {
     const anchored = /Error Code: ([A-Za-z0-9]+)\. Error Number: ([0-9]+)/.exec(line);
@@ -541,6 +527,30 @@ describe("release artifact in process", () => {
     // The next round is accepted, which is the property that actually matters.
     expect((await commitRound(h, 1n, SEED_TWO)).errorText).toBeNull();
     expect((decode(h.svm, h.house) as { activeRoundId: bigint }).activeRoundId).toBe(1n);
+  });
+
+  test("complete_round refuses a round that is not the house's active round", async () => {
+    // The engine once planned complete_round whenever the house had released a
+    // finalized round. The instruction requires the round to still be the house's
+    // active round, so that plan could only ever be rejected. This constructs the case
+    // directly: round 0 is expired and exists on chain, and round 1 is the active one.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+    const [roundZero] = await deriveGameRound(0n);
+    h.clock(START_SECONDS + ROUND_SECONDS + TIMEOUT_SECONDS + 10n);
+    const expired = await h.send([
+      buildExpireRound({ house: h.house, round: roundZero, roundId: 0n }),
+    ]);
+    expect(expired.ok).toBe(true);
+    await commitRound(h, 1n);
+
+    const result = await h.send([
+      buildCompleteRound({ house: h.house, authority: h.authority, round: roundZero, roundId: 0n }),
+    ]);
+    expect(result.ok).toBe(false);
+    expect(result.errorName).toBe("ActiveRoundMismatch");
   });
 
   test("complete_round is idempotent and refuses a round with unsettled bets", async () => {

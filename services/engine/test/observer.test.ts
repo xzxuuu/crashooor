@@ -179,11 +179,14 @@ describe("chain observer planning", () => {
       ["settle_cashout", PLAYER_A],
       ["settle_cashout", PLAYER_B],
     ]);
+    // Once every bet is terminal the observer plans nothing more. complete_round
+    // would be refused, because the last settle_cashout already released the house's
+    // active round and the instruction requires it to still be active.
     const allTerminal = view({
       round: round({ state: "Finalized", betCount: 1n, settledBets: 1n }),
       bets: [bet({ status: "Paid" })],
     });
-    expect(planRelaySteps(allTerminal).map((step) => step.kind)).toEqual(["complete_round"]);
+    expect(planRelaySteps(allTerminal).map((step) => step.kind)).toEqual([]);
   });
 
   test("does not complete a round that is already completed", () => {
@@ -209,13 +212,19 @@ describe("chain observer planning", () => {
     ]);
   });
 
-  test("completes a finalized round the house already released", () => {
+  test("never completes a finalized round the house already released", () => {
+    // complete_round requires the round to still be the house's active round and
+    // refuses with ActiveRoundMismatch otherwise. Planning it after the house released
+    // the round enqueued an instruction that could only fail, on every poll, paying a
+    // fee each time. A released round is simply not this engine's to complete.
     const stranded = view({
       house: house({ hasActiveRound: false }),
       round: round({ state: "Finalized", betCount: 1n, settledBets: 1n }),
       bets: [bet({ status: "Paid" })],
     });
-    expect(planRelaySteps(stranded).map((step) => step.kind)).toEqual(["complete_round"]);
+    const kinds = planRelaySteps(stranded).map((step) => step.kind);
+    expect(kinds).not.toContain("complete_round");
+    expect(kinds).toEqual(["commit_game_round"]);
   });
 
   test("ignores a round that is not the active one", () => {

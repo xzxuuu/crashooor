@@ -140,15 +140,11 @@ export function planRelaySteps(view: ChainView): ObserverStep[] {
   }
 
   if (!house.hasActiveRound) {
-    if (round !== null && round.state === "Finalized" && openBets(bets).length === 0) {
-      steps.push({
-        kind: "complete_round",
-        roundId: round.roundId,
-        player: null,
-        reason: "the round was finalized but the house never cleared it",
-      });
-      return steps;
-    }
+    // No complete_round here. It requires the round to still be the house's active
+    // round, so once the house has released it the instruction is refused with
+    // ActiveRoundMismatch. Planning it anyway meant a doomed instruction was enqueued
+    // on every poll for every round the house had already cleared, each one paying a
+    // fee to be rejected.
     steps.push({
       kind: "commit_game_round",
       roundId: house.nextRoundId,
@@ -213,26 +209,17 @@ export function planRelaySteps(view: ChainView): ObserverStep[] {
           reason: "the round is revealed and this bet is still open",
         });
       }
-      if (openBets(bets).length === 0 && round.state === "Finalized") {
-        steps.push({
-          kind: "complete_round",
-          roundId: round.roundId,
-          player: null,
-          reason: "every bet on the round is terminal",
-        });
-      }
+      // No complete_round here, and there never should be. It requires the round to
+      // still be the house's active round, and every terminal path in the program
+      // releases that itself: finalize releases it when the round has no bets, the
+      // last settle_cashout releases it when they settle, and expire releases it once
+      // nothing is left. So by the time a relayer got round to it the round would
+      // already be released and the instruction refused with ActiveRoundMismatch. It
+      // exists for a manual recovery, not for this observer to race.
       return steps;
     }
     case "Expired": {
       steps.push(...refundSteps(round, bets, "the round expired"));
-      if (openBets(bets).length === 0) {
-        steps.push({
-          kind: "complete_round",
-          roundId: round.roundId,
-          player: null,
-          reason: "every refunded bet is terminal",
-        });
-      }
       return steps;
     }
     default:

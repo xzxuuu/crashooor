@@ -211,11 +211,11 @@ const SCENARIOS: Array<{ name: string; view: ChainView }> = [
     },
   },
   {
-    name: "round is ready to complete",
+    name: "a finalized round with one bet still open",
     view: {
       house: house(),
-      round: round({ state: "Finalized", betCount: 1n, settledBets: 1n }),
-      bets: [bet({ status: "Paid" })],
+      round: round({ state: "Finalized", betCount: 1n, settledBets: 0n }),
+      bets: [bet({ status: "Pending" })],
       unixSeconds: 2_500,
     },
   },
@@ -262,17 +262,50 @@ describe("engine and relayer payload contract", () => {
     for (const scenario of SCENARIOS) {
       for (const step of planRelaySteps(scenario.view)) planned.add(step.kind);
     }
+    // complete_round is deliberately absent: it requires the round to still be the
+    // house's active round, and every terminal path in the program releases that
+    // itself, so planning it could only ever race and be refused. It stays relayable
+    // for a manual recovery and is covered by the resolution test below.
     expect([...planned].sort()).toEqual(
       [
         "close_betting",
         "commit_game_round",
-        "complete_round",
         "expire_round",
         "finalize_round",
         "initialize_seed_batch",
         "refund_expired_round",
         "settle_cashout",
       ].sort(),
+    );
+  });
+
+  test("still resolves complete_round for a manual recovery", async () => {
+    // The relayer must be able to dispatch it even though the observer never plans
+    // it, because the recovery path is exactly where it is useful.
+    const resolver = new ChainInstructionResolver({ authority: AUTHORITY, playerSigners });
+    const built = await resolver.resolve({
+      idempotencyKey: "complete_round:0",
+      action: "complete_round",
+      roundId: 0n,
+      player: null,
+      payload: {},
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+      signature: null,
+      blockhash: null,
+      lastValidBlockHeight: null,
+      signedTransaction: null,
+      observedSlot: null,
+      confirmationStatus: null,
+      errorCode: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    expect(built.instructions).toHaveLength(1);
+    expect(String(built.instructions[0].programAddress)).toBe(IDL.address);
+    expect(Array.from(built.instructions[0].data ?? []).slice(0, 8)).toEqual(
+      Array.from(instructionDiscriminator("complete_round")),
     );
   });
 
