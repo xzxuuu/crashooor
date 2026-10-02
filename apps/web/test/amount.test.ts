@@ -3,6 +3,7 @@ import {
   bankrollHeadroom,
   formatBaseUnits,
   formatCountdown,
+  formatDurationSeconds,
   formatIntegerRatio,
   formatMultiplierBps,
   maxPayoutForStake,
@@ -77,5 +78,31 @@ describe("exact amount formatting", () => {
     // Normal amounts are unaffected.
     expect(parseBaseUnits("1.5", 9)).toBe(1_500_000_000n);
     expect(parseBaseUnits("0.000000001", 9)).toBe(1n);
+  });
+});
+
+describe("formatDurationSeconds", () => {
+  // The withdrawal panel prints the cooldown it recovered from the chain. It used to
+  // label the raw seconds count as hours, so the twenty four hour cooldown the contract
+  // actually applied was shown to the user as 86400 h. These pin the units, because the
+  // failure mode is a plausible looking number that is wrong by three thousand six
+  // hundred, which is exactly the kind of thing a transparency panel must not do.
+  test("renders the real withdrawal cooldown as a day, not as eighty six thousand hours", () => {
+    expect(formatDurationSeconds(86_400n)).toBe("1 d");
+    expect(formatDurationSeconds(86_400)).toBe("1 d");
+  });
+
+  test("scales units instead of assuming hours", () => {
+    expect(formatDurationSeconds(604_800n)).toBe("7 d");
+    expect(formatDurationSeconds(3_661n)).toBe("1 h 1 m");
+    expect(formatDurationSeconds(45n)).toBe("45 s");
+    expect(formatDurationSeconds(0n)).toBe("0 s");
+  });
+
+  test("refuses to render a value it cannot represent", () => {
+    // Better an explicit dash than a number that implies a duration nobody applied.
+    expect(formatDurationSeconds(-1)).toBe("—");
+    expect(formatDurationSeconds(Number.NaN)).toBe("—");
+    expect(formatDurationSeconds(Number.POSITIVE_INFINITY)).toBe("—");
   });
 });

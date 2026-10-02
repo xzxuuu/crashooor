@@ -11,7 +11,7 @@
  * [0, 255] and nothing else. Checking content rather than filename means a
  * misnamed keypair is still caught, and a legitimate JSON file is not.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const KEYPAIR_BYTE_COUNT = 64;
@@ -38,7 +38,19 @@ function walk(directory: string, found: string[] = []): string[] {
   for (const entry of readdirSync(directory)) {
     if (SKIP_DIRECTORIES.has(entry)) continue;
     const path = join(directory, entry);
-    if (statSync(path).isDirectory()) {
+    // A file can disappear between listing the directory and looking at it. Anything
+    // that writes while being read does this, and a browser profile in the working
+    // tree is enough to make it happen on demand. Treating that as fatal turned a
+    // passing scan into a crash with no finding, which trains people to ignore the
+    // one check standing between them and a committed secret.
+    let stats: Stats | undefined;
+    try {
+      stats = statSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (stats.isDirectory()) {
       walk(path, found);
     } else if (entry.endsWith(".json")) {
       found.push(path);

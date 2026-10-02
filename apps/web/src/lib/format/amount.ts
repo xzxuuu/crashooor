@@ -140,6 +140,40 @@ export function formatCountdown(milliseconds: number): string {
     .padStart(2, "0")}`;
 }
 
+/**
+ * Renders a span of seconds as a human duration, for example `24 h` or `1 h 1 m`.
+ *
+ * This exists because the withdrawal panel reports the cooldown it recovered from the
+ * chain, and it was labelling a raw seconds count as hours. An 86,400 second cooldown
+ * was displayed as `86400 h`, which reads as a ten year lock on a twenty four hour one.
+ * In the panel whose entire job is to state what the contract actually did, a number
+ * that is wrong by three thousand six hundred times is worse than showing nothing.
+ *
+ * At most two units are shown so the value stays readable in a narrow column.
+ */
+export function formatDurationSeconds(seconds: bigint | number): string {
+  let total: number;
+  try {
+    total = typeof seconds === "bigint" ? Number(seconds) : seconds;
+  } catch {
+    return String(seconds);
+  }
+  if (!Number.isFinite(total) || total < 0) return "—";
+  const whole = Math.floor(total);
+  const units: [number, string][] = [
+    [Math.floor(whole / 86_400), "d"],
+    [Math.floor((whole % 86_400) / 3_600), "h"],
+    [Math.floor((whole % 3_600) / 60), "m"],
+    [whole % 60, "s"],
+  ];
+  const parts: string[] = [];
+  for (const [value, suffix] of units) {
+    if (value > 0) parts.push(`${value} ${suffix}`);
+    if (parts.length === 2) break;
+  }
+  return parts.length === 0 ? "0 s" : parts.join(" ");
+}
+
 export function shortAddress(value: string, visible = 4): string {
   if (value.length <= visible * 2 + 2) return value;
   return `${value.slice(0, visible)}…${value.slice(-visible)}`;

@@ -23,6 +23,7 @@ import {
   bankrollHeadroom,
   formatBaseUnits,
   formatCountdown,
+  formatDurationSeconds,
   formatSol,
   parseBaseUnits,
   remainingPayoutCapacity,
@@ -95,10 +96,9 @@ export function BankrollDashboard() {
       return null;
     }
     try {
-      return withdrawalCooldownSeconds(
-        withdrawal.data.requestedAt,
-        withdrawal.data.unlockAt,
-      ).toString();
+      return formatDurationSeconds(
+        withdrawalCooldownSeconds(withdrawal.data.requestedAt, withdrawal.data.unlockAt),
+      );
     } catch {
       return null;
     }
@@ -380,9 +380,7 @@ export function BankrollDashboard() {
             </div>
             <div className="rounded-xl border border-hairline bg-white/3 p-3">
               <p className="text-xs text-ink-muted">Cooldown applied</p>
-              <p className="mt-1 font-mono text-ink">
-                {appliedCooldown === null ? "—" : `${appliedCooldown} h`}
-              </p>
+              <p className="mt-1 font-mono text-ink">{appliedCooldown}</p>
             </div>
           </div>
         ) : (

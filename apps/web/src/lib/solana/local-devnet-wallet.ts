@@ -38,6 +38,10 @@ type Versions = ReadonlySet<"legacy" | 0 | 1>;
 
 const NAME = "Local devnet keypair";
 
+// The provider's localStorage key for the selected wallet. Read only to learn whether
+// the user has already chosen this wallet; the provider owns the value.
+const WALLET_SELECTION_KEY = "crashooor:wallet";
+
 /**
  * WalletName is a phantom brand: `T & { __brand__: 'WalletName' }` with no runtime
  * constructor, so a plain string cannot be assigned to it. The cast is the whole
@@ -110,9 +114,36 @@ export class LocalDevnetWalletAdapter extends EventEmitter {
   }
 
   async autoConnect(): Promise<void> {
-    // autoConnect must not prompt. The app enables it, and silently attempting a
-    // connection on every load would either fail noisily or appear to connect
-    // without the user choosing to, so this is deliberately a no-op.
+    // The app enables autoConnect and persists the chosen wallet's name, so this only
+    // fires once the user has actually chosen this wallet. Reconnecting at that point
+    // honors a choice they already made rather than making one for them, and it prompts
+    // nobody: the key is a local devnet file served by the app's own dev-only route.
+    //
+    // Staying silent unconditionally is what made the app impossible to connect with.
+    // A wallet that is already the persisted selection cannot be selected again, so the
+    // dialog's option did nothing at all, the header kept offering to connect, and every
+    // signed action stayed disabled with no error to explain why.
+    if (!this.#isPersistedSelection()) return;
+    try {
+      await this.connect();
+    } catch {
+      // A failed automatic reconnect must not break the page. The wallet stays
+      // disconnected and the connect button still works.
+    }
+  }
+
+  #isPersistedSelection(): boolean {
+    if (typeof window === "undefined") return false;
+    try {
+      // The provider stores the selected wallet's name as a JSON string under this key.
+      const stored = window.localStorage.getItem(WALLET_SELECTION_KEY);
+      if (stored === null) return false;
+      return (JSON.parse(stored) as unknown) === NAME;
+    } catch {
+      // An unreadable or malformed value means no trustworthy selection, so do not
+      // connect on the user's behalf.
+      return false;
+    }
   }
 
   async connect(): Promise<void> {
