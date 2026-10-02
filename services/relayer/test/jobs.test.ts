@@ -143,3 +143,57 @@ describe("durable job store", () => {
     store.close();
   });
 });
+
+describe("retrying a job that failed", () => {
+  const request = {
+    idempotencyKey: "commit_game_round:381",
+    action: "commit_game_round" as const,
+    roundId: 381n,
+    player: null,
+    payload: { roundId: "381", seedCommitment: "ab".repeat(32) },
+  };
+
+  test("a failed job can be run again by the same request", () => {
+    // Idempotency stops the same work being done twice; it must not make a key
+    // permanently unusable. An empty fee payer failed this job once, and with the key
+    // consumed the observer kept asking for it, the relayer kept handing back the
+    // failed job, and the chain never advanced again even after being funded.
+    const store = new JobStore();
+    const first = store.enqueue(request, 100);
+    store.markFailed(first, "InsufficientFundsForRent", 200);
+    expect(store.get("commit_game_round:381")?.status).toBe("failed");
+
+    const again = store.enqueue(request, 300);
+    expect(again.status).toBe("pending");
+  });
+
+  test("requeueing clears what the failed attempt left behind", () => {
+    // Nothing about the failed attempt may be mistaken for a result: a stale signature
+    // or a stale error would otherwise be reported as though it were this attempt's.
+    const store = new JobStore();
+    const first = store.enqueue(request, 100);
+    store.markSigned(first, {
+      signature: "stale",
+      blockhash: "stale-hash",
+      lastValidBlockHeight: 5n,
+      transaction: "stale-bytes",
+    });
+    store.markFailed(first, "boom", 200);
+
+    const again = store.enqueue(request, 300);
+    expect(again.signature).toBeNull();
+    expect(again.blockhash).toBeNull();
+    expect(again.signedTransaction).toBeNull();
+    expect(again.errorCode).toBeNull();
+  });
+
+  test("a job that already succeeded is not run again", () => {
+    // The distinction that matters: the work really is done, so returning it is correct
+    // and re-running it would be a second round commit.
+    const store = new JobStore();
+    const first = store.enqueue(request, 100);
+    store.markFinalized(first, 700n, 200);
+    const again = store.enqueue(request, 300);
+    expect(again.status).toBe("finalized");
+  });
+});

@@ -240,6 +240,16 @@ export class JobStore {
       const existing = this.get(input.idempotencyKey);
       if (!existing) throw new Error("job uniqueness conflict could not be reconciled");
       if (!sameJob(existing, input)) throw new JobConflictError();
+      // A job that failed has not done its work, so the same request arriving again
+      // must be able to run it.
+      //
+      // Idempotency exists to stop the same work being done twice, not to make a key
+      // permanently unusable. Treating a failure as though it were a success meant an
+      // empty fee payer stalled one round for good: the observer kept asking for it,
+      // the relayer kept handing back the failed job, and the chain never advanced
+      // again even after the wallet was funded. A terminal success still returns as it
+      // is, because that work really is done.
+      if (existing.status === "failed") return this.requeueFailed(existing, now);
       return existing;
     }
     return this.get(input.idempotencyKey) as JobRecord;
@@ -348,6 +358,24 @@ export class JobStore {
 
   markFinalized(job: JobRecord, slot: bigint, now = Date.now()): JobRecord {
     return this.markConfirmed(job, slot, "finalized", now);
+  }
+
+  /**
+   * Put a failed job back in the queue, clearing whatever the last attempt left.
+   *
+   * The attempt count is kept, because how many times something has been tried is worth
+   * knowing; everything describing the failed attempt is cleared so nothing mistakes it
+   * for a result.
+   */
+  private requeueFailed(job: JobRecord, now = Date.now()): JobRecord {
+    this.run(
+      `UPDATE jobs SET status = 'pending', next_attempt_at = ?, signature = NULL, blockhash = NULL,
+         last_valid_block_height = NULL, signed_transaction = NULL, observed_slot = NULL,
+         confirmation_status = NULL, error_code = NULL, updated_at = ?
+       WHERE idempotency_key = ?`,
+      [now, now, job.idempotencyKey],
+    );
+    return this.get(job.idempotencyKey) as JobRecord;
   }
 
   markRetry(job: JobRecord, errorCode: string, nextAttemptAt: number, now = Date.now()): JobRecord {
