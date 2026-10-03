@@ -127,13 +127,15 @@ export class ChainStateReader {
     // The round and its bets settle on their own for the same reason the vault and
     // supply do: one unsupported read must not take out the whole poll.
     //
-    // The public devnet endpoint answers getProgramAccounts with no filters and
-    // rejects a memcmp one as INVALID_PARAMS, so the bet read failed there, and
-    // because it was awaited directly it rejected read() and stopped the observer
-    // entirely. The house, the vault and the slot are all still knowable without
-    // it, and an engine that reports those is strictly better than one that reports
-    // nothing and looks broken. An unread round is reported as no round rather than
-    // as a guess.
+    // A read that cannot be satisfied must not take out the whole poll. This started as
+    // a note about the public devnet endpoint rejecting memcmp filters, which turned out
+    // to be wrong: the filter we sent was base64 encoded where the protocol requires
+    // base58, so the endpoint was rejecting a malformed filter and Helius answers the
+    // same call without complaint. The tolerance stays, because an unsupported read can
+    // still be a real endpoint's answer and because the house, the vault and the slot
+    // are all knowable without the round, which is strictly better than reporting
+    // nothing and looking broken. An unread round is reported as no round rather than as
+    // a guess.
     view.round = await this.readRound(roundId).catch(() => null);
     // Keyed on the house, not on the round read. A round that failed to decode on
     // one poll is not a reason to stop looking for bets on that poll: the refund
@@ -224,12 +226,13 @@ export class ChainStateReader {
   /**
    * A round's bets.
    *
-   * The memcmp filter is asked for first because it is the right way to ask and it is
-   * what a capable endpoint wants. Some endpoints reject it outright: the public
-   * devnet endpoint answers an unfiltered getProgramAccounts and returns
-   * INVALID_PARAMS_WITH_MESSAGE for the same call with a memcmp, which left every
-   * settlement and refund invisible on that endpoint, because those are driven off the
-   * bets this returns.
+   * The memcmp filter is asked for first because it is the right way to ask. It used to
+   * carry a claim that the public devnet endpoint cannot do memcmp at all, which was
+   * this file's own bug: the filter bytes were base64 encoded where the protocol requires
+   * base58, so what came back was INVALID_PARAMS_WITH_MESSAGE for a malformed request,
+   * not for an unsupported one. With the encoding corrected the primary path works
+   * against Helius, and the fallbacks below remain for endpoints that genuinely refuse
+   * the filter.
    *
    * So a rejected filter falls back to scanning the program and picking the bets out
    * here. Decoding is the filter that matters: decodeAccount rejects anything that is
@@ -245,9 +248,8 @@ export class ChainStateReader {
     } catch {
       // Fall back to a filter the endpoint does accept before scanning everything.
       //
-      // The public devnet endpoint rejects a memcmp filter but accepts a dataSize one,
-      // which narrows the program to the bets alone: eleven accounts instead of every
-      // account the program ever created. That number grows without bound as rounds
+      // A dataSize filter narrows the program to the bets alone: eleven accounts
+      // instead of every account the program ever created. That number grows without bound as rounds
       // accumulate, and this read runs on every poll, so scanning everything here would
       // get steadily more expensive for as long as the chain is up.
       // If even that fails the whole program is scanned and the bets picked out here.

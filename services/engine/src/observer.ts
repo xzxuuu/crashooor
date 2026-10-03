@@ -432,7 +432,36 @@ export class EngineChainObserver {
   private readonly onBlocked: (blocked: ObserverBlockage[]) => void;
   private lastBlocked: ObserverBlockage[] = [];
   private readonly publish: (view: ChainView) => void;
+  /**
+   * Keys already handed to the relayer, so a poll that plans the same step again does not
+   * post it again. Bounded, because this used to only ever grow and the engine is a long
+   * lived process: rounds produce several keys each, so it leaked roughly a megabyte an
+   * hour for as long as the stack ran.
+   *
+   * Dropping the oldest key is safe because this is an optimization and not the
+   * guarantee. The relayer enforces idempotency on the key itself, so a key that leaves
+   * here costs at most one redundant enqueue that the relayer recognizes and ignores, and
+   * the engine only ever plans steps for rounds near the tip, so a key old enough to be
+   * evicted is never consulted again anyway. A Set preserves insertion order, which is
+   * what makes the oldest key the first one.
+   */
   private readonly enqueued = new Set<string>();
+
+  private static readonly MAX_ENQUEUED_KEYS = 4096;
+
+  /** Test seam: the retained keys, so the bound can be asserted rather than assumed. */
+  enqueuedKeys(): string[] {
+    return [...this.enqueued];
+  }
+
+  rememberEnqueued(key: string): void {
+    this.enqueued.add(key);
+    while (this.enqueued.size > EngineChainObserver.MAX_ENQUEUED_KEYS) {
+      const oldest = this.enqueued.values().next();
+      if (oldest.done === true) break;
+      this.enqueued.delete(oldest.value);
+    }
+  }
   private abortController: AbortController | null = null;
   private loop: Promise<void> | null = null;
 
@@ -500,7 +529,7 @@ export class EngineChainObserver {
       }
       if (this.enqueued.has(intent.idempotencyKey)) continue;
       await this.enqueue(intent);
-      this.enqueued.add(intent.idempotencyKey);
+      this.rememberEnqueued(intent.idempotencyKey);
       intents.push(intent);
     }
     this.lastBlocked = blocked;

@@ -797,3 +797,32 @@ describe("chain reconciler", () => {
     expect(outcome.roundId).toBe(42n);
   });
 });
+
+describe("engine enqueued key memory", () => {
+  test("forgets old keys instead of growing for the life of the process", () => {
+    // The engine runs for days. Without a bound this set was the one piece of state that
+    // grew without limit, at roughly a megabyte an hour, and nothing about it is a
+    // correctness requirement: the relayer deduplicates on the key, so a forgotten key
+    // costs one redundant request rather than a repeated action.
+    const observer = new EngineChainObserver({
+      read: async () => view(),
+      enqueue: () => {},
+      pollIntervalMs: 100,
+      sleep: async () => {},
+    });
+
+    const total = 5000;
+    for (let roundId = 1; roundId <= total; roundId += 1) {
+      observer.rememberEnqueued(`settle_cashout:${roundId}:${PLAYER_A}`);
+    }
+
+    const remembered = observer.enqueuedKeys().length;
+    // Bounded, and still large enough that no realistic poll finds its key missing.
+    expect(remembered).toBeLessThan(total);
+    expect(remembered).toBeGreaterThan(0);
+    // The newest key, which is the one a poll would consult, is still there.
+    expect(observer.enqueuedKeys().includes(`settle_cashout:${total}:${PLAYER_A}`)).toBe(true);
+    // The oldest is gone, which is what bounds it.
+    expect(observer.enqueuedKeys().includes(`settle_cashout:1:${PLAYER_A}`)).toBe(false);
+  });
+});
