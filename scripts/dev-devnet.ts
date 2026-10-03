@@ -98,20 +98,86 @@ const burnerPath = env("DEVNET_BROWSER_KEYPAIR", "runtime/browser-burner-keypair
 
 await ensureSeedBatch(seedDirectory);
 
-const children: Bun.Subprocess[] = [];
-const spawn = (label: string, cmd: string[], extra: Env) => {
-  console.log(`dev:devnet: starting ${label}`);
-  const child = Bun.spawn(cmd, {
-    cwd: root,
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { ...process.env, ...extra },
-  });
-  children.push(child);
-  return child;
+/**
+ * Children are supervised rather than merely started.
+ *
+ * A service that dies used to stay dead. The engine crashing left the web app
+ * permanently read only with the stream frozen on its last round, and because the
+ * launcher waited on every child before exiting, the shell showed a running stack
+ * with nothing wrong on it. For a command whose entire purpose is to be the one
+ * thing a new user has to run, a crash that quietly disables half of it is worse
+ * than the crash.
+ */
+type Service = {
+  label: string;
+  cmd: string[];
+  extra: Env;
+  child: Bun.Subprocess | null;
+  restarts: number;
+  startedAtMs: number;
 };
 
-spawn("relayer", ["bun", "run", "dev:relayer"], {
+const services: Service[] = [];
+let shuttingDown = false;
+
+/** A service that stays up this long is treated as healthy, so its counter resets. */
+const HEALTHY_UPTIME_MS = 30_000;
+/** Past this many consecutive quick failures, stop restarting and say so. */
+const MAX_RESTARTS = 5;
+
+/**
+ * Bun reports only an exit code, and a signal shows up as 128 plus the signal number,
+ * so a kill is described the way the shell would describe it rather than as a mystery
+ * nonzero code.
+ */
+function describeExit(code: number): string {
+  if (code > 128 && code < 192) return `on signal ${code - 128}`;
+  return `with code ${code}`;
+}
+
+function startService(label: string, cmd: string[], extra: Env): void {
+  const service: Service = { label, cmd, extra, child: null, restarts: 0, startedAtMs: 0 };
+  services.push(service);
+
+  const launch = (): void => {
+    console.log(`dev:devnet: starting ${label}`);
+    const child = Bun.spawn(cmd, {
+      cwd: root,
+      stdout: "inherit",
+      stderr: "inherit",
+      env: { ...process.env, ...extra },
+    });
+    service.child = child;
+    service.startedAtMs = Date.now();
+    void child.exited.then((code: number) => {
+      if (shuttingDown) return;
+      if (service.child === child) service.child = null;
+      if (Date.now() - service.startedAtMs > HEALTHY_UPTIME_MS) service.restarts = 0;
+      service.restarts += 1;
+      if (service.restarts > MAX_RESTARTS) {
+        console.log("");
+        console.log(
+          `dev:devnet: ${label} exited ${describeExit(code)} and has already been restarted ${MAX_RESTARTS} times, so it will be left down.`,
+        );
+        console.log("  Fix the error above, then restart the stack. A crash on startup is a");
+        console.log("  configuration problem, and restarting it again will not change that.");
+        return;
+      }
+      console.log("");
+      console.log(
+        `dev:devnet: ${label} exited ${describeExit(code)}, restarting in 2s (restart ${service.restarts} of ${MAX_RESTARTS}).`,
+      );
+      setTimeout(() => {
+        if (shuttingDown) return;
+        launch();
+      }, 2_000);
+    });
+  };
+
+  launch();
+}
+
+startService("relayer", ["bun", "run", "dev:relayer"], {
   RELAYER_RPC_URL: relayerRpc,
   RELAYER_AUTHORITY_KEYPAIR: authorityPath,
   RELAYER_INSECURE_DEVELOPMENT: "1",
@@ -132,7 +198,7 @@ await Bun.sleep(2_500);
 const usesPublicEndpoint = new URL(rpcUrl).hostname === "api.devnet.solana.com";
 const observerPollMs = env("ENGINE_OBSERVER_POLL_MS", usesPublicEndpoint ? "5000" : "1000");
 
-spawn("engine", ["bun", "run", "dev:engine"], {
+startService("engine", ["bun", "run", "dev:engine"], {
   ENGINE_RPC_URL: rpcUrl,
   ENGINE_OBSERVER_POLL_MS: observerPollMs,
   RELAYER_URL: `http://127.0.0.1:${env("RELAYER_PORT", "8788")}`,
@@ -149,7 +215,7 @@ spawn("engine", ["bun", "run", "dev:engine"], {
 await Bun.sleep(2_500);
 
 const webPort = env("WEB_PORT", "3000");
-spawn("web", ["bun", "run", "--cwd", "apps/web", "dev", "--port", webPort], {
+startService("web", ["bun", "run", "--cwd", "apps/web", "dev", "--port", webPort], {
   DEVNET_BROWSER_KEYPAIR: join(root, burnerPath),
   NEXT_PUBLIC_ENABLE_LOCAL_DEVNET_WALLET: "1",
   NEXT_PUBLIC_SOLANA_CLUSTER: "devnet",
@@ -227,10 +293,27 @@ if (!existsSync(join(root, burnerPath))) {
 }
 
 const shutdown = async () => {
-  for (const child of children) child.kill();
-  await Promise.all(children.map((child) => child.exited));
+  shuttingDown = true;
+  const running = services.map((service) => service.child).filter((child) => child !== null);
+  for (const child of running) child.kill();
+  await Promise.all(running.map((child) => child.exited));
   process.exit(0);
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
-await Promise.all(children.map((child) => child.exited));
+
+// Stay up for as long as any service is running. This used to await one exit per
+// child, which read as supervision while doing nothing: one child dying left the
+// launcher running and the rest of the stack up, so the failure looked like a quiet
+// service rather than a dead one.
+while (true) {
+  const running = services
+    .map((service) => service.child)
+    .filter((child): child is Bun.Subprocess => child !== null);
+  if (running.length === 0) {
+    console.log("");
+    console.log("dev:devnet: every service has exited, so the stack is stopping.");
+    process.exit(0);
+  }
+  await Promise.race(running.map((child) => child.exited));
+}
