@@ -460,6 +460,38 @@ export class JobStore {
     return row?.total ?? 0;
   }
 
+  /**
+   * Drops attempt rows for settled jobs older than a cutoff, and returns how many went.
+   *
+   * Every signed transaction is written twice: once in the job, which is what a retry
+   * rebroadcasts from, and once here. This table is never read by anything, so it was
+   * pure duplication that grew for the lifetime of the database with no bound and no way
+   * to tell that it was happening.
+   *
+   * Only rows whose job has finalized are eligible, and the job itself is never touched.
+   * That distinction is the whole safety argument: the job table is what makes a
+   * duplicate enqueue idempotent, so pruning it could cause an action to run twice,
+   * while this table is a record that can be dropped once nothing can retry.
+   */
+  pruneSettledAttempts(cutoffMs: number): number {
+    const result = this.db.run(
+      `DELETE FROM transaction_attempts
+        WHERE created_at < ?
+          AND idempotency_key IN (SELECT idempotency_key FROM jobs WHERE status = 'finalized')`,
+      [cutoffMs],
+    );
+    return result.changes;
+  }
+
+  /** Row counts, so growth is visible instead of only felt. */
+  counts(): { jobs: number; attempts: number } {
+    const row = this.query<{ jobs: number; attempts: number }>(
+      `SELECT (SELECT COUNT(*) FROM jobs) AS jobs,
+              (SELECT COUNT(*) FROM transaction_attempts) AS attempts`,
+    ).get();
+    return { jobs: row?.jobs ?? 0, attempts: row?.attempts ?? 0 };
+  }
+
   listByStatus(status: JobStatus): JobRecord[] {
     return this.query<JobRow>("SELECT * FROM jobs WHERE status = ? ORDER BY created_at")
       .all(status)

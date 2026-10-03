@@ -10,6 +10,13 @@ import {
 } from "./jobs";
 import { createRelayerRuntime, RelayerConfigurationError } from "./runtime";
 import type { Relayer } from "./submitter";
+
+/**
+ * How long a settled attempt row is kept. The job row it belongs to is kept forever, so
+ * this bounds a duplicate log rather than any record of what happened.
+ */
+const ATTEMPT_RETENTION_MS = 24 * 3_600_000;
+
 import { RelayerWorker } from "./worker";
 
 const _ACTIONS = new Set<string>(JOB_ACTIONS);
@@ -126,6 +133,12 @@ export function createRelayerServer(
       ? new RelayerWorker({
           relayer: configuredRelayer,
           pollIntervalMs: options.workerPollIntervalMs,
+          onMaintenance: () => {
+            const removed = store.pruneSettledAttempts(Date.now() - ATTEMPT_RETENTION_MS);
+            if (removed > 0) {
+              console.log(`relayer: pruned ${removed} settled attempt rows`);
+            }
+          },
         })
       : undefined);
   worker?.start();
@@ -152,6 +165,8 @@ export function createRelayerServer(
             // only useful next to the recent one rather than instead of it.
             failedJobs: store.countByStatus("failed"),
             failedJobsLastHour: store.countByStatusSince("failed", Date.now() - 3_600_000),
+            // Growth is only a problem if nobody can see it coming.
+            ...store.counts(),
             recentFailures: store.recentFailures().map((job) => ({
               idempotencyKey: job.idempotencyKey,
               action: job.action,
