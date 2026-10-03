@@ -350,7 +350,13 @@ export async function materializeIntent(
       // expired without ever revealing a crash point.
       const revealed = seedCommitment(candidate.preimage);
       if (Buffer.from(revealed).equals(Buffer.from(commitment)) === false) {
-        onReject?.("the local leaf does not hash to the seed this round committed");
+        // Reached only after the whole batch was searched for this round's commitment,
+        // so the seed really is not in the file this engine is reading. Saying that is
+        // what tells an operator the difference between a recoverable alignment problem
+        // and a batch that has rotated past the round.
+        onReject?.(
+          `no leaf in the local seed batch matches the seed round ${roundId} committed, so its seed cannot be revealed`,
+        );
         return null;
       }
       return {
@@ -551,6 +557,26 @@ function defaultSleep(milliseconds: number, signal: AbortSignal): Promise<void> 
   });
 }
 
+/**
+ * Finds the offset in the batch whose commitment is the one a round committed to, or
+ * null when the batch does not hold it.
+ *
+ * Sequential on purpose. It reads 32 bytes and hashes once per leaf, it only runs when
+ * the expected leaf turned out to be the wrong one, and the alternative, reading every
+ * commitment in parallel, would be a thousand reads to answer a question that is
+ * almost always a yes or a no on the first few.
+ */
+async function findLeafOffsetByCommitment(
+  options: SeedSourceOptions,
+  wanted: Uint8Array,
+): Promise<bigint | null> {
+  for (let offset = 0n; offset < options.leafCount; offset += 1n) {
+    const commitment = await options.readCommitment(offset);
+    if (Buffer.from(commitment).equals(Buffer.from(wanted))) return offset;
+  }
+  return null;
+}
+
 export type SeedSourceOptions = {
   readCommitment: (index: bigint) => Promise<Uint8Array>;
   readSeed: (index: bigint) => Promise<Uint8Array>;
@@ -596,17 +622,37 @@ export function createSeedCandidateSource(
     if (!inRange(index)) {
       return null;
     }
-    const offset = index - options.startIndex;
-    const [commitment, preimage, proof, root] = await Promise.all([
-      options.readCommitment(offset),
-      options.readSeed(offset),
-      options.readProof(offset),
-      options.readRoot(),
-    ]);
-    const wanted = round?.state === "AwaitingFinalization" ? round.seedCommitment : commitment;
-    if (Buffer.from(wanted).equals(Buffer.from(commitment)) === false) {
-      return null;
+    const readAt = async (leafOffset: bigint) => {
+      const [readCommitment, preimage, proof, root] = await Promise.all([
+        options.readCommitment(leafOffset),
+        options.readSeed(leafOffset),
+        options.readProof(leafOffset),
+        options.readRoot(),
+      ]);
+      return { commitment: readCommitment, preimage, proof, root };
+    };
+
+    let candidate = await readAt(index - options.startIndex);
+    const wanted =
+      round?.state === "AwaitingFinalization" ? round.seedCommitment : candidate.commitment;
+    if (Buffer.from(wanted).equals(Buffer.from(candidate.commitment)) === false) {
+      // The leaf this round should have used is not the leaf at that index. Searching the
+      // batch for the commitment the round actually made turns a dead end into a
+      // recovery, and it matters most exactly when the engine has just restarted.
+      //
+      // Leaf alignment is per process state, so an engine that starts fresh partway
+      // through a batch reads the wrong leaf for a round committed by the instance
+      // before it. Without this the round is reported as unable to reveal and can only
+      // expire, even though its seed is sitting in the batch all along, which is a
+      // stranded house and a lost round caused by nothing more than a restart.
+      const recovered = await findLeafOffsetByCommitment(options, wanted);
+      if (recovered === null) return null;
+      candidate = await readAt(recovered);
+      if (Buffer.from(wanted).equals(Buffer.from(candidate.commitment)) === false) {
+        return null;
+      }
     }
+    const { commitment, preimage, proof, root } = candidate;
     return {
       startIndex: options.startIndex,
       leafCount: options.leafCount,

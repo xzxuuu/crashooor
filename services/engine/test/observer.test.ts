@@ -304,7 +304,7 @@ describe("intent materialization", () => {
       (reason) => reasons.push(reason),
     );
     expect(intent).toBeNull();
-    expect(reasons.join(" ")).toContain("does not hash to the seed");
+    expect(reasons.join(" ")).toContain("no leaf in the local seed batch matches the seed");
   });
 
   test("derives stable idempotency keys per round and player", async () => {
@@ -431,6 +431,49 @@ describe("seed candidate source", () => {
     });
     const candidate = await source()(house({ batchNextIndex: 0n }), awaiting);
     expect(candidate).toBeNull();
+  });
+
+  test("recovers the leaf by commitment when a restart left the index misaligned", async () => {
+    // Leaf alignment is per process state. An engine that starts fresh partway through
+    // a batch reads the wrong leaf for a round the previous instance committed, and
+    // before this the reveal was simply refused: the round could then only expire, and
+    // the house sat blocked behind a seed that was in the batch the whole time. The
+    // round's own commitment is enough to find the right leaf, because the commitment
+    // was made before betting opened and cannot be chosen after the fact.
+    const leafPreimage = (offset: number) => new Uint8Array(32).fill(offset + 1);
+    const leafCommitment = (offset: number) => chainLeafHash(leafPreimage(offset));
+
+    const committing = house({
+      hasActiveRound: true,
+      activeRoundId: 6n,
+      nextRoundId: 7n,
+      batchStartIndex: 0n,
+      batchNextIndex: 3n,
+      batchEndIndex: 4n,
+    });
+    // The chain says this round consumed leaf 6, which is outside a four leaf batch, so
+    // the index path cannot be trusted here at all.
+    const awaiting = round({
+      roundId: 6n,
+      state: "AwaitingFinalization",
+      merkleLeafIndex: 6n,
+      seedCommitment: leafCommitment(1),
+    });
+
+    const candidate = await createSeedCandidateSource({
+      readCommitment: async (index) => leafCommitment(Number(index)),
+      readSeed: async (index) => leafPreimage(Number(index)),
+      readProof: async () => [new Uint8Array(32).fill(2)],
+      readRoot: async () => root,
+      leafCount: 4n,
+      depth: 1,
+      startIndex: 0n,
+      bettingDurationSeconds: 30n,
+    })(committing, awaiting);
+
+    expect(candidate).not.toBeNull();
+    expect(candidate?.commitment).toEqual(leafCommitment(1));
+    expect(candidate?.preimage).toEqual(leafPreimage(1));
   });
 
   test("reads the round's own leaf when finalizing, not the cursor's", async () => {
