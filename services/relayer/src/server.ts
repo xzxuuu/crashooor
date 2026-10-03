@@ -147,7 +147,11 @@ export function createRelayerServer(
             // keeps enqueueing, every job fails, and nothing anywhere says so. The
             // status code is deliberately left alone, because the usual cause is an
             // empty fee payer and restarting does not fix that.
+            // Both numbers, because they answer different questions. The recent one is
+            // what is wrong now; the lifetime one is what has ever gone wrong, and is
+            // only useful next to the recent one rather than instead of it.
             failedJobs: store.countByStatus("failed"),
+            failedJobsLastHour: store.countByStatusSince("failed", Date.now() - 3_600_000),
             recentFailures: store.recentFailures().map((job) => ({
               idempotencyKey: job.idempotencyKey,
               action: job.action,

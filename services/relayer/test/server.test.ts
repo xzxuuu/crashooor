@@ -109,9 +109,13 @@ describe("relayer HTTP service", () => {
 
       const after = (await (await fetch(`http://127.0.0.1:${server.port}/health`)).json()) as {
         failedJobs: number;
+        failedJobsLastHour: number;
         recentFailures: { action: string; errorCode: string | null }[];
       };
       expect(after.failedJobs).toBe(1);
+      // A fresh failure is also inside the recent window, so the windowed count is what
+      // an operator should read to decide whether anything is wrong right now.
+      expect(after.failedJobsLastHour).toBe(1);
       expect(after.recentFailures[0]?.action).toBe("commit_game_round");
       expect(after.recentFailures[0]?.errorCode).toBe("insufficient_rent");
     } finally {

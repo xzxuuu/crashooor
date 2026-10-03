@@ -444,6 +444,22 @@ export class JobStore {
     return row?.total ?? 0;
   }
 
+  /**
+   * Counts jobs of a status that changed within a window.
+   *
+   * A lifetime failure count cannot answer the question an operator actually has, which
+   * is whether anything is broken now. Every bug this relayer ever had is still sitting
+   * in that number forever, so a stack that has been healthy for a day still reports the
+   * failures from the day before, which reads as a live problem and sends people to
+   * investigate something already fixed.
+   */
+  countByStatusSince(status: JobStatus, sinceMs: number): number {
+    const row = this.query<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM jobs WHERE status = ? AND updated_at >= ?",
+    ).get(status, sinceMs);
+    return row?.total ?? 0;
+  }
+
   listByStatus(status: JobStatus): JobRecord[] {
     return this.query<JobRow>("SELECT * FROM jobs WHERE status = ? ORDER BY created_at")
       .all(status)
