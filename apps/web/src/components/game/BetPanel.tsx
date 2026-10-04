@@ -84,10 +84,45 @@ export function BetPanel() {
   const reservedPayout = canonicalRound?.reservedPayout ?? streamReservedPayout;
   const remainingCapacity = remainingPayoutCapacity(totalCap, reservedPayout);
   const capacityUnavailable = totalCap === null || remainingCapacity === null;
+  // Total by construction. maxPayoutForStake throws on a non-positive stake or target, and
+  // this runs during render, so a field holding zero threw inside React and took the whole
+  // page down to the error boundary. Typing 0 into the stake field is not an exotic thing
+  // for a player to do, and the cost was losing the app mid round.
   const quote =
-    amountParsed.value !== null && targetParsed.value !== null
+    amountParsed.value !== null &&
+    amountParsed.value > 0n &&
+    targetParsed.value !== null &&
+    targetParsed.value > 0
       ? maxPayoutForStake(amountParsed.value, targetParsed.value)
       : null;
+  /**
+   * Why the form cannot be submitted, when the reason is something about the input.
+   *
+   * A disabled button with no stated reason is its own failure: the player cannot tell
+   * whether the app is broken, the round is closed, or the number they typed is wrong. The
+   * capacity case was the worst of them, because a target that looked reasonable could be
+   * refused for a payout the round cannot cover, with nothing on screen saying so.
+   *
+   * Only input problems are reported here. Connection and stream problems are already
+   * named on the button itself.
+   */
+  const inputBlockedReason = (() => {
+    if (amountError !== null) return amountError;
+    if (targetError !== null) return targetError;
+    if (amountParsed.value === 0n) return "Enter a stake greater than zero.";
+    if (
+      amountParsed.value !== null &&
+      availableLamports !== null &&
+      amountParsed.value > availableLamports
+    ) {
+      return "Stake exceeds the connected wallet SOL balance.";
+    }
+    if (quote !== null && remainingCapacity !== null && quote > remainingCapacity) {
+      return "The requested maximum payout exceeds the remaining round capacity.";
+    }
+    return null;
+  })();
+
   const canBet =
     phase === "betting" &&
     // Already bet this round. The program would reject the second attempt, so the button
@@ -142,18 +177,11 @@ export function BetPanel() {
       setValidationError(amountError ?? targetError ?? "Enter a valid stake and target.");
       return;
     }
-    if (amountParsed.value <= 0n) {
-      setValidationError("Stake must be greater than zero.");
+    if (inputBlockedReason !== null) {
+      setValidationError(inputBlockedReason);
       return;
     }
-    if (availableLamports !== null && amountParsed.value > availableLamports) {
-      setValidationError("Stake exceeds the connected wallet SOL balance.");
-      return;
-    }
-    if (remainingCapacity !== null && quote !== null && quote > remainingCapacity) {
-      setValidationError("The requested maximum payout exceeds the remaining round capacity.");
-      return;
-    }
+
     if (roundId === null) {
       setValidationError("No active round is available.");
       return;
@@ -274,12 +302,12 @@ export function BetPanel() {
             program and cluster simulation remain authoritative.
           </p>
         </div>
-        {validationError && (
+        {(validationError ?? inputBlockedReason) && (
           <p
             className="rounded-lg border border-rose/25 bg-rose/10 px-3 py-2 text-xs text-rose-soft"
             role="alert"
           >
-            {validationError}
+            {validationError ?? inputBlockedReason}
           </p>
         )}
         {existingBet !== null && (
