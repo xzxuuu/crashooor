@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { finished } from "node:stream/promises";
 import {
   CHAIN_DOMAIN,
@@ -88,18 +88,32 @@ export function startIndexArgument(args: string[]): number {
   return Number(value);
 }
 
-export function outputArgument(args: string[]): string {
+/**
+ * Resolves the output directory, refusing anything that would write outside the project.
+ *
+ * An absolute path is allowed when it lands inside the working directory, because that is
+ * the form the engine prints when it tells an operator how to recover from an exhausted
+ * seed batch. It used to be rejected outright, which made the engine's own instructions
+ * impossible to follow: the message said
+ *
+ *   bun run scripts/generate-seeds.ts --output /abs/path/seed-data/batch-0 ...
+ *
+ * and the generator answered "unsafe seed output directory". An operator with a stuck
+ * house, following the printed command exactly, got nothing but the same error again. The
+ * containment guarantee is unchanged; only paths that really do escape the project are
+ * still refused.
+ */
+export function outputArgument(args: string[], workingDirectory = process.cwd()): string {
   const output = argument(args, "output") ?? "seed-data/batch-0";
-  if (
-    output === "." ||
-    output === "/" ||
-    output.length === 0 ||
-    isAbsolute(output) ||
-    output.split(/[\\/]/).includes("..")
-  ) {
+  if (output === "." || output === "/" || output.length === 0) {
     throw new Error("unsafe seed output directory");
   }
-  return output;
+  const base = resolve(workingDirectory);
+  const target = resolve(base, output);
+  if (target !== base && !target.startsWith(base + sep)) {
+    throw new Error("unsafe seed output directory");
+  }
+  return target;
 }
 
 export async function resolveMasterSeed(args: string[]): Promise<Uint8Array> {
