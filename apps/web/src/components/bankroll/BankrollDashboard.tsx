@@ -104,6 +104,12 @@ export function BankrollDashboard() {
     }
   }, [withdrawal.data?.requestedAt, withdrawal.data?.unlockAt]);
   const canCancel = withdrawal.data?.state === "Requested";
+  // One request per wallet. Asking again does not queue a second one: the program returns
+  // the locked hSOL and re-locks the new amount, which restarts the twenty four hour
+  // cooldown from now. That is the user's own protection being silently reset by a button
+  // that gave no hint it would do that, so it is refused here instead and the pending
+  // request below is the place to act on it.
+  const requestPending = canCancel;
 
   const depositParsed = useMemo(() => {
     try {
@@ -152,6 +158,15 @@ export function BankrollDashboard() {
     }
     if (!wallet.connected) {
       setFormError("Connect a wallet before requesting a withdrawal.");
+      return;
+    }
+    // Checked here as well as on the button, because a disabled button is not a guarantee:
+    // submitting the form with Enter still reaches this handler, and a stale render can
+    // still show an enabled one.
+    if (requestPending) {
+      setFormError(
+        "A withdrawal is already requested. Requesting again would return the locked hSOL and restart the cooldown.",
+      );
       return;
     }
     if (withdrawalParsed.value === null || withdrawalParsed.value <= 0n) {
@@ -338,9 +353,20 @@ export function BankrollDashboard() {
             <button
               className="button button-primary w-full"
               type="submit"
-              disabled={readOnly || !wallet.connected || !canSign || !networkMatches || busy}
+              disabled={
+                readOnly ||
+                !wallet.connected ||
+                !canSign ||
+                !networkMatches ||
+                busy ||
+                requestPending
+              }
             >
-              {busy ? "Transaction in progress…" : "Request withdrawal"}
+              {busy
+                ? "Transaction in progress…"
+                : requestPending
+                  ? "Withdrawal already requested"
+                  : "Request withdrawal"}
             </button>
           </form>
         </section>
