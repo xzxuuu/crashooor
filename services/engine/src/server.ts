@@ -78,6 +78,14 @@ export function createEngineServer(
           // A healthy observer with nothing to do and a healthy observer that
           // cannot act look identical from outside, so the difference is reported
           // rather than left to be discovered from a round that never opens.
+          // A throttled endpoint stops rounds opening while every other signal still
+          // reads healthy, so it is named rather than left to be inferred from a round
+          // that never appears. The client goes read only on its own; this is why.
+          throttle: observerRuntime?.observer.throttleState() ?? {
+            throttled: false,
+            message: null,
+            consecutiveFailures: 0,
+          },
           blocked:
             observerRuntime?.observer.blocked.map((entry) => ({
               step: entry.step,

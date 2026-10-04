@@ -6,6 +6,7 @@ import {
   type ChainView,
   createSeedCandidateSource,
   EngineChainObserver,
+  isThrottleError,
   materializeIntent,
   planRelaySteps,
   type RelayIntent,
@@ -824,5 +825,81 @@ describe("engine enqueued key memory", () => {
     expect(observer.enqueuedKeys().includes(`settle_cashout:${total}:${PLAYER_A}`)).toBe(true);
     // The oldest is gone, which is what bounds it.
     expect(observer.enqueuedKeys().includes(`settle_cashout:1:${PLAYER_A}`)).toBe(false);
+  });
+});
+
+describe("engine behaviour under a throttled endpoint", () => {
+  test("recognises a rate limit and does not mistake other failures for one", () => {
+    // The distinction decides whether to back off, so getting it wrong is expensive in
+    // one direction or the other: treating every error as a throttle would slow a healthy
+    // stream to a crawl, and missing a real throttle would keep hammering a limit that is
+    // already refusing us.
+    expect(isThrottleError(new Error("HTTP error (429): Too Many Requests"))).toBe(true);
+    expect(isThrottleError(new Error("429 Too Many Requests"))).toBe(true);
+    expect(isThrottleError(new Error("rpc rate limit exceeded"))).toBe(true);
+    expect(isThrottleError("the chain observer poll failed: HTTP error (429)")).toBe(true);
+
+    expect(isThrottleError(new Error("HTTP error (500): Internal Server Error"))).toBe(false);
+    expect(isThrottleError(new Error("GameRound account was not found"))).toBe(false);
+  });
+
+  test("backs off while throttled and recovers on the first good poll", async () => {
+    // Retrying a 429 on a fixed schedule does not get under the limit any sooner, it just
+    // keeps the account throttled. So the delay has to grow, and it has to collapse again
+    // as soon as a poll succeeds, or a single bad minute would slow the stream for good.
+    const delays: number[] = [];
+    let failing = true;
+    const observer = new EngineChainObserver({
+      read: async () => {
+        if (failing) throw new Error("HTTP error (429): Too Many Requests");
+        return view();
+      },
+      enqueue: () => {},
+      pollIntervalMs: 100,
+      sleep: async (milliseconds) => {
+        delays.push(milliseconds);
+        if (delays.length >= 6) {
+          failing = false;
+          observer.stop();
+        }
+      },
+    });
+
+    observer.start();
+    await Bun.sleep(60);
+
+    // Grows while the endpoint refuses, rather than staying pinned at the base interval.
+    expect(delays[0]).toBe(100);
+    expect(delays[1]).toBeGreaterThan(delays[0]);
+    expect(delays[3]).toBeGreaterThan(delays[1]);
+    // And the throttle is reported, so health can explain a read-only app.
+    expect(observer.throttleState().throttled).toBe(true);
+    expect(observer.throttleState().message).toContain("429");
+    expect(observer.throttleState().consecutiveFailures).toBeGreaterThan(1);
+  });
+
+  test("does not back off for an ordinary read failure", async () => {
+    // A rejected or malformed read fails identically at any interval, so slowing the whole
+    // stream down over it would penalise every other reader for one bad response.
+    const delays: number[] = [];
+    const observer = new EngineChainObserver({
+      read: async () => {
+        throw new Error("HTTP error (500): Internal Server Error");
+      },
+      enqueue: () => {},
+      pollIntervalMs: 100,
+      sleep: async (milliseconds) => {
+        delays.push(milliseconds);
+        if (delays.length >= 4) observer.stop();
+      },
+    });
+
+    observer.start();
+    await Bun.sleep(60);
+
+    expect(delays.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(delays).size).toBe(1);
+    expect(delays[0]).toBe(100);
+    expect(observer.throttleState().throttled).toBe(false);
   });
 });

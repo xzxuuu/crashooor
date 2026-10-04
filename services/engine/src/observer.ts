@@ -392,6 +392,18 @@ export async function materializeIntent(
   }
 }
 
+/**
+ * True when a failure is the endpoint refusing our rate rather than the chain misbehaving.
+ *
+ * The distinction decides whether to back off. A throttle is resolved by waiting, while a
+ * rejected or malformed request will fail identically at any interval and only deserves to
+ * be retried on the normal schedule where a read failure always is.
+ */
+export function isThrottleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b429\b|too many requests|rate limit/i.test(message);
+}
+
 export type ObserverDependencies = {
   read: () => Promise<ChainView>;
   enqueue: (intent: RelayIntent) => Promise<void> | void;
@@ -463,6 +475,16 @@ export class EngineChainObserver {
     }
   }
   private abortController: AbortController | null = null;
+  /**
+   * Consecutive failed polls, and when the last throttle happened.
+   *
+   * A throttled endpoint is answered by polling it less, not by asking again on the same
+   * schedule. Retrying a 429 every second does not get under the limit any sooner, it just
+   * keeps the account throttled, and it left the engine logging the same failure forever
+   * with health still reporting ok, which is a chain that looks fine and is not.
+   */
+  private consecutivePollFailures = 0;
+  private lastThrottle: { message: string; atMs: number } | null = null;
   private loop: Promise<void> | null = null;
 
   constructor(dependencies: ObserverDependencies) {
@@ -545,16 +567,51 @@ export class EngineChainObserver {
       while (!controller.signal.aborted) {
         try {
           await this.poll();
+          this.consecutivePollFailures = 0;
         } catch (error) {
+          this.consecutivePollFailures += 1;
+          if (isThrottleError(error)) {
+            this.lastThrottle = {
+              message: error instanceof Error ? error.message : String(error),
+              atMs: Date.now(),
+            };
+          }
           this.onError(error);
         }
         try {
-          await this.sleep(this.pollIntervalMs, controller.signal);
+          await this.sleep(this.pollBackoffMs(), controller.signal);
         } catch {
           return;
         }
       }
     })();
+  }
+
+  /**
+   * How long to wait before the next poll.
+   *
+   * Only a throttle backs off, and only for as long as the throttling lasts: an ordinary
+   * read failure keeps its interval, because a transient error on a healthy endpoint
+   * should not slow the stream down for everyone else. The delay doubles per consecutive
+   * throttle up to half a minute, which is enough to stop holding an account over the
+   * limit and short enough that recovery is not a long wait.
+   */
+  private pollBackoffMs(): number {
+    if (this.consecutivePollFailures === 0 || this.lastThrottle === null) {
+      return this.pollIntervalMs;
+    }
+    const exponent = Math.min(this.consecutivePollFailures - 1, 5);
+    return Math.min(this.pollIntervalMs * 2 ** exponent, 30_000);
+  }
+
+  /** What health reports, so a read-only app has an explanation rather than a mystery. */
+  throttleState(): { throttled: boolean; message: string | null; consecutiveFailures: number } {
+    const recent = this.lastThrottle !== null && Date.now() - this.lastThrottle.atMs < 60_000;
+    return {
+      throttled: recent,
+      message: recent ? (this.lastThrottle?.message ?? null) : null,
+      consecutiveFailures: this.consecutivePollFailures,
+    };
   }
 
   async stop(): Promise<void> {
