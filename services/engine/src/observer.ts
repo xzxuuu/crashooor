@@ -570,12 +570,13 @@ export class EngineChainObserver {
           this.consecutivePollFailures = 0;
         } catch (error) {
           this.consecutivePollFailures += 1;
-          if (isThrottleError(error)) {
-            this.lastThrottle = {
-              message: error instanceof Error ? error.message : String(error),
-              atMs: Date.now(),
-            };
-          }
+          // Set or cleared every failure, so the backoff describes the streak happening
+          // now. Left sticky, one throttle would keep doubling the delay for every
+          // unrelated error that followed it, slowing a stream that had already recovered
+          // for a reason waiting cannot fix.
+          this.lastThrottle = isThrottleError(error)
+            ? { message: error instanceof Error ? error.message : String(error), atMs: Date.now() }
+            : null;
           this.onError(error);
         }
         try {

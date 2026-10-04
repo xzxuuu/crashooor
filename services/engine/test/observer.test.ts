@@ -902,4 +902,42 @@ describe("engine behaviour under a throttled endpoint", () => {
     expect(delays[0]).toBe(100);
     expect(observer.throttleState().throttled).toBe(false);
   });
+  test("stops backing off once the failure stops being a throttle", async () => {
+    // One throttle used to make every later error back off too, because the flag was
+    // sticky. So a stream that recovered, and then hit an ordinary 500, would double its
+    // delay on every failure for a reason waiting cannot fix.
+    const delays: number[] = [];
+    const errors: (Error | null)[] = [
+      new Error("HTTP error (429): Too Many Requests"),
+      new Error("HTTP error (429): Too Many Requests"),
+      new Error("HTTP error (500): Internal Server Error"),
+      new Error("HTTP error (500): Internal Server Error"),
+      new Error("HTTP error (500): Internal Server Error"),
+    ];
+    let index = 0;
+    const observer = new EngineChainObserver({
+      read: async () => {
+        const error = errors[index++];
+        if (error !== undefined && error !== null) throw error;
+        return view();
+      },
+      enqueue: () => {},
+      pollIntervalMs: 100,
+      sleep: async (milliseconds) => {
+        delays.push(milliseconds);
+        if (delays.length >= errors.length) observer.stop();
+      },
+    });
+
+    observer.start();
+    await Bun.sleep(60);
+
+    // Grown for the two throttles, then flat at the base interval for the rest.
+    expect(delays[0]).toBe(100);
+    expect(delays[1]).toBeGreaterThan(delays[0]);
+    expect(delays[2]).toBe(100);
+    expect(delays[3]).toBe(100);
+    expect(delays[4]).toBe(100);
+    expect(observer.throttleState().throttled).toBe(false);
+  });
 });
