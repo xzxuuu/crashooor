@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { AppShell } from "@/components/AppShell";
 import { CrashChart } from "@/components/game/CrashChart";
-import { useCanonicalRound } from "@/hooks/useChainData";
-import { formatMultiplierBps } from "@/lib/format/amount";
+import { useCanonicalRound, useUserBet } from "@/hooks/useChainData";
+import { describeBetOutcome, formatMultiplierBps, formatSol } from "@/lib/format/amount";
 import { useGameStore } from "@/state/game-store";
 
 const REVEALED_STATES = new Set(["Finalized", "Completed"]);
@@ -55,6 +55,30 @@ function ConfirmedOutcome({
   );
 }
 
+/**
+ * The connected wallet's own bet on this round, when it has one.
+ *
+ * This was missing and it is the number a player most wants: the round page reported the
+ * crash point faithfully and said nothing about whether their money was safe. A bet that
+ * was paid, lost or refunded is only visible by decoding the UserBet account, so the app
+ * had the answer on chain and never showed it.
+ */
+function YourBet({ roundId }: { roundId: string }) {
+  const betQuery = useUserBet(roundId);
+  const bet = betQuery.data ?? null;
+  if (bet === null || bet.roundId.toString() !== roundId) return null;
+  return (
+    <div className="mt-4 rounded-xl border border-hairline bg-white/3 p-4" data-testid="round-bet">
+      <p className="text-xs text-ink-muted">Your bet on this round</p>
+      <p className="mt-2 text-sm text-ink">{describeBetOutcome(bet)}</p>
+      <p className="mt-2 text-[11px] text-ink-muted">
+        Stake {formatSol(bet.stakeLamports, 4)} SOL, read from your UserBet account for round{" "}
+        {roundId} on chain rather than from the stream.
+      </p>
+    </div>
+  );
+}
+
 export function RoundReplayPage({ roundId }: { roundId: string }) {
   const currentRound = useGameStore((state) => state.protocolState.round?.roundId ?? null);
   const roundQuery = useCanonicalRound(roundId);
@@ -91,6 +115,7 @@ export function RoundReplayPage({ roundId }: { roundId: string }) {
               crashTimeMillis={BigInt(round.crashTimeMillis)}
             />
           )}
+          <YourBet roundId={roundId} />
           <Link
             className="mt-4 inline-flex text-sm text-magenta underline-offset-4 hover:underline"
             href="/activity"

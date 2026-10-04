@@ -174,6 +174,49 @@ export function formatDurationSeconds(seconds: bigint | number): string {
   return parts.length === 0 ? "0 s" : parts.join(" ");
 }
 
+/**
+ * A one line, honest description of a bet that has already been placed.
+ *
+ * This exists because the panel used to keep offering a bet after one was placed in the
+ * same round. The program keys a bet by round and player, so the second attempt cannot
+ * succeed; the user paid a fee to find out, and the button gave no hint that the round
+ * was already theirs.
+ *
+ * Payout wording is careful in the same way the rest of the app is: a Won bet has reached
+ * its target but the chain has not yet marked it Paid, and saying it paid would be
+ * claiming a transfer that has not happened.
+ */
+export function describeBetOutcome(bet: {
+  stakeLamports: bigint;
+  autoCashoutBps: number;
+  maxPayoutLamports: bigint;
+  status: "Pending" | "Won" | "Lost" | "Paid" | "Refunded";
+}): string {
+  const stake = formatSol(bet.stakeLamports, 4);
+  const target = formatMultiplierBps(BigInt(bet.autoCashoutBps));
+  switch (bet.status) {
+    case "Pending":
+      return `Bet placed: ${stake} SOL at ${target}. Waiting for the crash point.`;
+    case "Won":
+      return `Reached ${target}, payout of ${formatSol(bet.maxPayoutLamports, 4)} SOL awaiting settlement.`;
+    case "Paid":
+      return `Paid ${formatSol(bet.maxPayoutLamports, 4)} SOL at ${target}.`;
+    case "Refunded":
+      return `Refunded. ${stake} SOL returned because the round did not run.`;
+    case "Lost":
+      return `Lost. The crash point came before ${target}.`;
+  }
+}
+
+/** True when this wallet already has a bet recorded for the round. */
+export function hasBetForRound(
+  bet: { roundId: bigint } | null | undefined,
+  roundId: string | null,
+): boolean {
+  if (bet === null || bet === undefined || roundId === null) return false;
+  return bet.roundId.toString() === roundId;
+}
+
 export function shortAddress(value: string, visible = 4): string {
   if (value.length <= visible * 2 + 2) return value;
   return `${value.slice(0, visible)}…${value.slice(-visible)}`;

@@ -222,14 +222,30 @@ export async function readUserBet(
   if (!account.exists) return null;
   assertProgramAccount(account, "User bet account");
   const bet = decodeAccount("UserBet", account.data) as DecodedUserBet;
-  // The address was derived from this round and this owner, so the contents are
-  // expected to name them too. The check is not redundant: it is what makes a
-  // decoder that is wrong about a field layout fail loudly instead of reporting a
-  // plausible bet belonging to somebody else.
+  assertUserBetIdentity(bet, roundId, owner);
+  return bet;
+}
+
+/**
+ * Checks a decoded bet belongs to the round and owner it was requested for.
+ *
+ * The address was derived from both, so the contents are expected to name them too. The
+ * check is not redundant: it is what makes a decoder that is wrong about a field layout
+ * fail loudly instead of reporting a plausible bet belonging to somebody else, which is
+ * the difference between "your bet lost" and someone else's stake shown as yours.
+ *
+ * Exported so it can be tested on its own. The RPC client cannot be stubbed under the test
+ * runner, so testing this through the network path is not possible, and an untested guard
+ * on a money read is exactly the thing that should not be left to inspection.
+ */
+export function assertUserBetIdentity(
+  bet: Pick<DecodedUserBet, "version" | "roundId" | "player">,
+  roundId: bigint,
+  owner: string,
+): void {
   if (bet.version !== 1 || bet.roundId !== roundId || String(bet.player) !== owner) {
     throw new Error("User bet identity is invalid");
   }
-  return bet;
 }
 
 export async function readRound(

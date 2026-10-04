@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   bankrollHeadroom,
+  describeBetOutcome,
   formatBaseUnits,
   formatCountdown,
   formatDurationSeconds,
   formatIntegerRatio,
   formatMultiplierBps,
+  hasBetForRound,
   maxPayoutForStake,
   parseAutoCashoutBps,
   parseBaseUnits,
@@ -104,5 +106,40 @@ describe("formatDurationSeconds", () => {
     expect(formatDurationSeconds(-1)).toBe("—");
     expect(formatDurationSeconds(Number.NaN)).toBe("—");
     expect(formatDurationSeconds(Number.POSITIVE_INFINITY)).toBe("—");
+  });
+});
+
+describe("a bet already placed in this round", () => {
+  const bet = {
+    roundId: 977n,
+    stakeLamports: 10_000_000n,
+    autoCashoutBps: 20_000,
+    maxPayoutLamports: 20_000_000n,
+    status: "Paid" as const,
+  };
+
+  // A bet is keyed by round and player, so a second one in the same round cannot succeed.
+  // The panel used to keep offering the button anyway, which cost the user a fee to
+  // discover something the chain already knew.
+  test("recognises a bet belonging to the round on screen", () => {
+    expect(hasBetForRound(bet, "977")).toBe(true);
+  });
+
+  test("does not mistake another round's bet, or an absent read, for one", () => {
+    expect(hasBetForRound({ ...bet, roundId: 976n }, "977")).toBe(false);
+    expect(hasBetForRound(null, "977")).toBe(false);
+    expect(hasBetForRound(undefined, "977")).toBe(false);
+    expect(hasBetForRound(bet, null)).toBe(false);
+  });
+
+  test("describes each outcome without claiming a transfer that has not happened", () => {
+    expect(describeBetOutcome(bet)).toBe("Paid 0.02 SOL at 2x.");
+    // Won has reached the target but the chain has not marked it Paid yet, so calling it
+    // paid would be claiming a transfer that has not occurred.
+    expect(describeBetOutcome({ ...bet, status: "Won" })).toContain("awaiting settlement");
+    expect(describeBetOutcome({ ...bet, status: "Won" })).not.toMatch(/^Paid/);
+    expect(describeBetOutcome({ ...bet, status: "Pending" })).toContain("0.01 SOL at 2x");
+    expect(describeBetOutcome({ ...bet, status: "Lost" })).toContain("Lost");
+    expect(describeBetOutcome({ ...bet, status: "Refunded" })).toContain("returned");
   });
 });

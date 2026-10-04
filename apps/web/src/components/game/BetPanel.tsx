@@ -5,11 +5,13 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { useMemo, useRef, useState } from "react";
 import { TransactionStatus } from "@/components/game/TransactionStatus";
 import { useNetwork } from "@/components/NetworkProvider";
-import { useCanonicalRound, useUserBalances } from "@/hooks/useChainData";
+import { useCanonicalRound, useUserBalances, useUserBet } from "@/hooks/useChainData";
 import { useTransactionAction } from "@/hooks/useTransactionAction";
 import {
+  describeBetOutcome,
   formatMultiplierBps,
   formatSol,
+  hasBetForRound,
   maxPayoutForStake,
   parseAutoCashoutBps,
   parseBaseUnits,
@@ -33,6 +35,13 @@ export function BetPanel() {
   const canonicalRound =
     canonicalRoundQuery.data?.roundId.toString() === roundId ? canonicalRoundQuery.data : null;
   const balances = useUserBalances();
+  // A bet is keyed by round and player, so a second one in the same round cannot succeed.
+  // The chain already knows, so ask it rather than letting the user pay a fee to find out.
+  const userBetQuery = useUserBet(roundId);
+  const existingBet =
+    userBetQuery.data !== undefined && hasBetForRound(userBetQuery.data, roundId)
+      ? userBetQuery.data
+      : null;
   const {
     run,
     actionState,
@@ -74,6 +83,9 @@ export function BetPanel() {
       : null;
   const canBet =
     phase === "betting" &&
+    // Already bet this round. The program would reject the second attempt, so the button
+    // says so instead of taking a fee for a transaction that cannot land.
+    existingBet === null &&
     !readOnly &&
     !capacityUnavailable &&
     wallet.connected &&
@@ -259,6 +271,24 @@ export function BetPanel() {
             {validationError}
           </p>
         )}
+        {existingBet !== null && (
+          <div
+            className="rounded-xl border border-hairline bg-white/3 p-3"
+            role="status"
+            data-testid="existing-bet"
+          >
+            <p className="text-xs text-ink-muted">Your bet this round</p>
+            <p className="mt-1 text-sm text-ink">{describeBetOutcome(existingBet)}</p>
+            {roundId !== null && (
+              <a
+                className="mt-2 inline-block text-xs text-amber underline"
+                href={`/rounds/${roundId}`}
+              >
+                View round {roundId}
+              </a>
+            )}
+          </div>
+        )}
         <button
           className="button button-primary w-full"
           type="submit"
@@ -270,13 +300,15 @@ export function BetPanel() {
               ? connectionStatus === "demo"
                 ? "Read-only demo"
                 : "Read-only until live"
-              : !networkMatches
-                ? `Switch wallet to ${config.label}`
-                : capacityUnavailable
-                  ? "Capacity unavailable"
-                  : phase !== "betting"
-                    ? "Betting closed"
-                    : "Review bet in wallet"}
+              : existingBet !== null
+                ? "Already bet this round"
+                : !networkMatches
+                  ? `Switch wallet to ${config.label}`
+                  : capacityUnavailable
+                    ? "Capacity unavailable"
+                    : phase !== "betting"
+                      ? "Betting closed"
+                      : "Review bet in wallet"}
         </button>
         <p className="text-center text-[11px] text-ink-muted">
           Selected network: {config.label}. Confirm your wallet is on the same network.
