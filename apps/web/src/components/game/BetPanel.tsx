@@ -38,10 +38,17 @@ export function BetPanel() {
   // A bet is keyed by round and player, so a second one in the same round cannot succeed.
   // The chain already knows, so ask it rather than letting the user pay a fee to find out.
   const userBetQuery = useUserBet(roundId);
+  // Recorded locally the moment a bet is accepted, so the panel stops selling the round
+  // before the chain read comes back. Without it there is a window between the signature
+  // landing and the next poll, and in that window the button invites the one transaction
+  // the program must reject. The chain read still wins: it is what this falls back to
+  // across reloads.
+  const [locallyBetRoundId, setLocallyBetRoundId] = useState<string | null>(null);
   const existingBet =
     userBetQuery.data !== undefined && hasBetForRound(userBetQuery.data, roundId)
       ? userBetQuery.data
       : null;
+  const roundAlreadyBetted = existingBet !== null || locallyBetRoundId === roundId;
   const {
     run,
     actionState,
@@ -85,7 +92,7 @@ export function BetPanel() {
     phase === "betting" &&
     // Already bet this round. The program would reject the second attempt, so the button
     // says so instead of taking a fee for a transaction that cannot land.
-    existingBet === null &&
+    !roundAlreadyBetted &&
     !readOnly &&
     !capacityUnavailable &&
     wallet.connected &&
@@ -152,11 +159,15 @@ export function BetPanel() {
       return;
     }
     lock.current = true;
-    await run("bet", {
+    const accepted = await run("bet", {
       amount: amountParsed.value,
       roundId: BigInt(roundId),
       autoCashoutBps: targetParsed.value,
     });
+    // Only on acceptance. A rejected or failed attempt leaves the round open, which is
+    // right: the chain read decides, and a local flag that outlived a failed bet would
+    // lock a player out of a round they never entered.
+    if (accepted) setLocallyBetRoundId(roundId);
     lock.current = false;
   };
 
@@ -300,7 +311,7 @@ export function BetPanel() {
               ? connectionStatus === "demo"
                 ? "Read-only demo"
                 : "Read-only until live"
-              : existingBet !== null
+              : roundAlreadyBetted
                 ? "Already bet this round"
                 : !networkMatches
                   ? `Switch wallet to ${config.label}`
