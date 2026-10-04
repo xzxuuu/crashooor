@@ -197,4 +197,75 @@ describe("engine to browser round", () => {
     expect(useGameStore.getState().protocolState.lastSeq).toBeGreaterThanOrEqual(0n);
     client.stop();
   });
+  test("a snapshot populates the round history on reload", async () => {
+    // A page load starts with no history, and a round takes two minutes to finalize, so
+    // the activity page used to read as broken on arrival rather than empty. The engine
+    // ships the rounds it already watched conclude, so a client that connects after the
+    // fact still gets the list.
+    const record = await startEngine();
+    resetStore();
+    const client = clientFor(record);
+    client.start();
+    expect(await untilLive()).toBe(true);
+
+    // One round driven all the way to a revealed outcome, using the same sequence as the
+    // test above so the outcome itself is not the thing under test.
+    const seed = new Uint8Array(32).fill(7);
+    record.runtime.commitRound({
+      roundId: 1n,
+      seedCommitment: seedCommitment(seed),
+      merkleRoot: new Uint8Array(32).fill(8),
+      merkleDepth: 24,
+      merkleTreeSize: 16_777_216n,
+      payoutCapLamports: 100_000_000n,
+    });
+    expect(
+      await until(() => useGameStore.getState().protocolState.round?.phase === "betting"),
+    ).toBe(true);
+    record.runtime.startRound(seed, Date.now());
+    expect(
+      await until(() => {
+        const phase = useGameStore.getState().protocolState.round?.phase;
+        return phase === "running" || phase === "awaiting_finalization";
+      }),
+    ).toBe(true);
+    await Bun.sleep(200);
+    record.runtime.requestFinalization(Date.now());
+    expect(
+      await until(
+        () => useGameStore.getState().protocolState.round?.phase === "awaiting_finalization",
+        2_000,
+      ),
+    ).toBe(true);
+    record.runtime.confirmFinalizedFromChain({
+      roundId: 1n,
+      instruction: "finalize_round",
+      status: "finalized",
+      signature: "sig",
+      observedAtMs: Date.now(),
+    });
+    expect(
+      await until(() => {
+        const state = useGameStore.getState();
+        return state.protocolState.round?.crashBps !== null && state.history.length > 0;
+      }),
+    ).toBe(true);
+    client.stop();
+
+    // Now reload, as a browser would, with nothing carried over.
+    resetStore();
+    const reloaded = clientFor(record);
+    reloaded.start();
+    expect(await until(() => useGameStore.getState().history.length >= 1)).toBe(true);
+
+    const entry = useGameStore.getState().history[0];
+    expect(entry.roundId).toBe("1");
+    // The crash point the engine derived for that seed, not a placeholder.
+    expect(entry.multiplier).toBe("1.2x");
+    expect(entry.status).toBe("finalized");
+    // Seeded rows are rounds this client did not watch, so they claim nothing else.
+    expect(entry.stake).toBe("\u2014");
+    expect(entry.time).toBe("\u2014");
+    reloaded.stop();
+  });
 });

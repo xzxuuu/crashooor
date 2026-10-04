@@ -33,6 +33,70 @@ export type LeaderboardEntry = {
   status: string;
 };
 
+/**
+ * Reads the engine's recent concluded rounds out of a snapshot.
+ *
+ * Anything unexpected is skipped rather than guessed at. These rows become the numbers a
+ * player reads as past results, so a value that cannot be read exactly is dropped rather
+ * than coerced, and an entry without a crash point is not shown at all: an unrevealed
+ * round has no result to report.
+ */
+function recentRoundsFromSnapshot(event: WireEnvelope): {
+  roundId: string;
+  multiplier: string;
+  status: string;
+}[] {
+  const snapshot = record(event.data);
+  // The snapshot nests the round payload, so the recent rows ride on that object rather
+  // than beside it.
+  const rows = record(snapshot.round).recent_rounds ?? snapshot.recent_rounds;
+  if (!Array.isArray(rows)) return [];
+  const out: { roundId: string; multiplier: string; status: string }[] = [];
+  for (const row of rows) {
+    const entry = record(row);
+    const roundId =
+      typeof entry.round_id === "string"
+        ? entry.round_id
+        : typeof entry.roundId === "string"
+          ? entry.roundId
+          : null;
+    const crashBps = typeof entry.crash_bps === "string" ? entry.crash_bps : null;
+    if (roundId === null || crashBps === null) continue;
+    const multiplier = formatMultiplierBps(BigInt(crashBps));
+    if (multiplier === null) continue;
+    out.push({
+      roundId,
+      multiplier,
+      status: typeof entry.status === "string" ? entry.status : "finalized",
+    });
+  }
+  return out;
+}
+
+/** Seeded rows first, since they are the older ones, and live events still extend it. */
+function mergeSeededHistory(
+  current: HistoryEntry[],
+  seeded: { roundId: string; multiplier: string; status: string }[],
+): HistoryEntry[] {
+  if (seeded.length === 0) return current;
+  // Seeded rows come from rounds this client did not watch, so no stake is attributed to
+  // anyone and no elapsed time is claimed for them. Em-dashes rather than a plausible
+  // number, since the alternative is inventing a detail the stream never sent.
+  const merged: HistoryEntry[] = seeded.map((row) => ({
+    roundId: row.roundId,
+    result: row.multiplier,
+    multiplier: row.multiplier,
+    stake: "—",
+    status: row.status,
+    time: "—",
+  }));
+  for (const entry of current) {
+    if (merged.some((row) => row.roundId === entry.roundId)) continue;
+    merged.push(entry);
+  }
+  return merged.slice(0, 20);
+}
+
 export type HistoryEntry = {
   roundId: string;
   result: string;
@@ -314,6 +378,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
     const nextRoundCapacity = roundCapacityFromEvent(state, event, get().roundCapacity);
     let history = get().protocolState.streamId === "demo-stream" ? [] : get().history;
+    if (event.type === "snapshot") {
+      // A page load starts with no history at all, and with a round that takes two
+      // minutes to finalize that left the activity page reading as broken on arrival
+      // rather than empty. The engine ships the rounds it has already watched conclude,
+      // each with the outcome the chain gave it, so the list is populated on arrival and
+      // the live events below keep extending it.
+      history = mergeSeededHistory(history, recentRoundsFromSnapshot(event));
+    }
     if (event.type === "round_finalized" && state.round?.roundId) {
       const finalizedRoundId = state.round.roundId;
       history = [

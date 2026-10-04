@@ -315,6 +315,7 @@ export class RoundController {
     }
     this.round.phase = "finalized";
     this.round.finalizedAtMs = observation.observedAtMs ?? this.now();
+    this.rememberResult();
     return this.snapshotRound();
   }
 
@@ -348,6 +349,7 @@ export class RoundController {
     }
     this.round.phase = "expired";
     this.round.finalizedAtMs = atMs;
+    this.rememberResult();
     return this.snapshotRound();
   }
 
@@ -494,6 +496,53 @@ export class RoundController {
     };
   }
 
+  /**
+   * Recently concluded rounds, newest first, for clients that arrive mid stream.
+   *
+   * Without this a page load starts with an empty round history and stays empty until
+   * the next round finalizes, which with a two minute round is long enough that the
+   * activity page looks broken rather than empty on arrival. It carries only rounds this
+   * engine has already watched reach a terminal phase, and only their revealed outcome,
+   * so it cannot show a crash point the chain has not committed to.
+   */
+  // Snake case, because this rides on the wire snapshot and every other field there is
+  // snake case. Emitting camelCase here instead meant clients looking for crash_bps found
+  // nothing and the list came back empty with no error anywhere.
+  private readonly recentResults: {
+    round_id: string;
+    crash_bps: string;
+    crash_time_millis: string;
+    instant_crash: boolean;
+    status: string;
+  }[] = [];
+
+  private static readonly MAX_RECENT_RESULTS = 20;
+
+  private rememberResult(): void {
+    const round = this.round;
+    // Only a round whose outcome is actually known. A round that expired without a reveal
+    // has no crash point, and inventing one here is exactly the thing this product must
+    // never do.
+    if (round === null) return;
+    if (round.phase !== "finalized" && round.phase !== "settling" && round.phase !== "settled") {
+      return;
+    }
+    if (round.crashBps === null || round.crashTimeMillis === null) return;
+    const entry = {
+      round_id: round.roundId.toString(),
+      crash_bps: round.crashBps.toString(),
+      crash_time_millis: round.crashTimeMillis.toString(),
+      instant_crash: round.instantCrash === true,
+      status: round.phase,
+    };
+    const existing = this.recentResults.findIndex((item) => item.round_id === entry.round_id);
+    if (existing >= 0) this.recentResults.splice(existing, 1);
+    this.recentResults.unshift(entry);
+    while (this.recentResults.length > RoundController.MAX_RECENT_RESULTS) {
+      this.recentResults.pop();
+    }
+  }
+
   snapshotData(): Record<string, unknown> {
     if (!this.round) {
       return {
@@ -501,6 +550,7 @@ export class RoundController {
         round_id: null,
         multiplier_bps: BPS_DENOMINATOR.toString(),
         max_crash_bps: MAX_CRASH_BPS.toString(),
+        recent_rounds: this.recentResults,
       };
     }
     const visibleOutcome = ["finalized", "settling", "settled"].includes(this.round.phase);
@@ -516,6 +566,7 @@ export class RoundController {
       expiration_deadline_ms: this.round.expirationDeadlineMs,
       crash_bps: visibleOutcome ? (this.round.crashBps?.toString() ?? null) : null,
       instant_crash: visibleOutcome ? this.round.instantCrash : null,
+      recent_rounds: this.recentResults,
       crash_time_millis: visibleOutcome ? (this.round.crashTimeMillis?.toString() ?? null) : null,
       max_payout_cap: this.round.payoutCapLamports.toString(),
       payout_cap_bps: 100,
