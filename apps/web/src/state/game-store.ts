@@ -304,6 +304,8 @@ function demoState(now: number): { state: ProtocolState; points: ChartPoint[] } 
     maxPayoutCap: "1000000000",
     payoutCapBps: Number(PAYOUT_CAP_BPS),
     curveVersion: "curve-exp-0.06-v1",
+    betCount: 0,
+    totalStakeLamports: 0n,
   };
   return {
     state: {

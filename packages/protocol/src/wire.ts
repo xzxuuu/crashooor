@@ -92,6 +92,16 @@ export type RoundSnapshot = {
   maxPayoutCap: string | null;
   payoutCapBps: number;
   curveVersion: string | null;
+  /**
+   * Round totals the house already publishes.
+   *
+   * Individual stakes are deliberately not on the wire, which is a privacy decision and
+   * not an oversight: a public stream is not the place to publish who staked what. These
+   * are the aggregates, which are already public on chain, and they are here so the live
+   * table can show that a round is real instead of sitting permanently empty.
+   */
+  betCount: number | null;
+  totalStakeLamports: bigint | null;
 };
 
 export type BankrollSnapshot = {
@@ -572,6 +582,14 @@ function roundFromData(
     maxPayoutCap: stringField(data, "max_payout_cap") ?? previous?.maxPayoutCap ?? null,
     payoutCapBps: numberField(data, "payout_cap_bps", previous?.payoutCapBps ?? 100),
     curveVersion: stringField(data, "curve_version") ?? previous?.curveVersion ?? null,
+    betCount:
+      data.bet_count === undefined
+        ? (previous?.betCount ?? null)
+        : numberField(data, "bet_count", 0),
+    totalStakeLamports:
+      data.total_stake === undefined
+        ? (previous?.totalStakeLamports ?? null)
+        : bigintField(data, "total_stake", 0n),
   };
 }
 

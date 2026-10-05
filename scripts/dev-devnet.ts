@@ -94,6 +94,24 @@ const seedDirectory = env("ENGINE_SEED_DIRECTORY", "seed-data/batch-0");
 const authorityPath = env("RELAYER_AUTHORITY_KEYPAIR", "runtime/ops-fee-keypair.json");
 /** Roughly a hundred rounds' worth of rent and fees, so the warning lands early. */
 const AUTHORITY_FLOOR_LAMPORTS = 200_000_000;
+/** Rent for one GameRound account, which is what a round costs the relayer to open. */
+const ROUND_ACCOUNT_RENT_LAMPORTS = 6_121_400;
+/** How often the authority balance is re-checked while the stack runs. */
+const AUTHORITY_CHECK_INTERVAL_MS = 120_000;
+
+/**
+ * How to fund the address, without promising a command that works.
+ *
+ * `solana airdrop` against the public devnet endpoint is rate limited and usually answers
+ * "airdrop request failed", so printing it here would be an instruction that cannot be
+ * followed, which is worse than no instruction at all. The address and the faucet options
+ * are given instead.
+ */
+const topUpGuidance = (address: string): string[] => [
+  `  Authority address: ${address}`,
+  "  Fund it from a devnet faucet. The public endpoint's solana airdrop is rate limited, so",
+  "  that command usually fails; a faucet web UI or a provider faucet is the usual route.",
+];
 const burnerPath = env("DEVNET_BROWSER_KEYPAIR", "runtime/browser-burner-keypair.json");
 
 await ensureSeedBatch(seedDirectory);
@@ -239,6 +257,9 @@ startService("web", ["bun", "run", "--cwd", "apps/web", "dev", "--port", webPort
  * live, and the rounds just stop. A few seconds of checking here is cheaper than
  * finding that out later.
  */
+/** Last warned round count, so the message only repeats when it changes. */
+let lastWarnedRounds: number | null = null;
+
 async function warnIfAuthorityIsBroke(): Promise<void> {
   try {
     // Derive the address from the keypair rather than encoding the keypair bytes.
@@ -260,15 +281,35 @@ async function warnIfAuthorityIsBroke(): Promise<void> {
     });
     const body = (await res.json()) as { result?: { value?: number } };
     const lamports = body.result?.value ?? 0;
-    if (lamports >= AUTHORITY_FLOOR_LAMPORTS) return;
+    // Reported as rounds remaining rather than as a balance, because the balance is not
+    // the thing anyone acts on. This warning used to print once at startup and then never
+    // again, which is exactly how a stack ran for an hour, warned at the beginning, and
+    // then sat with no active round and nothing blocked: every round creates an account
+    // the relayer pays rent for, so the wallet drains at a rate nobody sees, and the first
+    // sign of it is a chain error that says nothing about money.
+    const roundsLeft = Math.floor(lamports / ROUND_ACCOUNT_RENT_LAMPORTS);
+    if (lamports >= AUTHORITY_FLOOR_LAMPORTS) {
+      lastWarnedRounds = null;
+      return;
+    }
+    // Repeat only when the number of rounds left actually changes, so a warning that
+    // matters is not buried under the same line every five minutes.
+    if (lastWarnedRounds === roundsLeft) return;
+    lastWarnedRounds = roundsLeft;
     console.log("");
-    console.log(
-      `dev:devnet: WARNING the relayer authority holds ${(lamports / 1e9).toFixed(6)} SOL.`,
-    );
-    console.log("  Each round creates an account the relayer pays rent for, so rounds will stop");
-    console.log(
-      `  opening with InsufficientFundsForRent once it is spent. Top ${authorityPath} up.`,
-    );
+    if (roundsLeft <= 0) {
+      console.log(
+        `dev:devnet: the relayer authority cannot fund another round (${(lamports / 1e9).toFixed(9)} SOL held, ${(ROUND_ACCOUNT_RENT_LAMPORTS / 1e9).toFixed(7)} needed).`,
+      );
+      console.log("  Rounds will NOT open until it is topped up. Existing rounds still settle.");
+    } else {
+      console.log(
+        `dev:devnet: the relayer authority holds ${(lamports / 1e9).toFixed(6)} SOL, enough for about ${roundsLeft} more round${roundsLeft === 1 ? "" : "s"}.`,
+      );
+      console.log("  Top it up before it runs out:");
+    }
+    for (const line of topUpGuidance(String(publicKey))) console.log(line);
+    console.log(`  Keypair: ${authorityPath}`);
   } catch {
     // A preflight that cannot check is not a reason to refuse to start.
   }
@@ -280,6 +321,8 @@ console.log(`dev:devnet: engine    ws://127.0.0.1:${env("ENGINE_PORT", "8787")}`
 console.log(`dev:devnet: relayer   http://127.0.0.1:${env("RELAYER_PORT", "8788")}`);
 console.log(`dev:devnet: rpc       ${new URL(rpcUrl).host}`);
 await warnIfAuthorityIsBroke();
+// Then keep checking. One warning at startup is not a balance anyone can act on.
+setInterval(() => void warnIfAuthorityIsBroke(), AUTHORITY_CHECK_INTERVAL_MS);
 console.log("");
 console.log("If the UI says read only, the engine is not reaching a live stream. Check");
 console.log("  curl -s http://127.0.0.1:8787/health   (blocked and last reconcile)");

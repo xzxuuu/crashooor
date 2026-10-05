@@ -378,6 +378,39 @@ export class JobStore {
     return this.get(job.idempotencyKey) as JobRecord;
   }
 
+  /**
+   * Puts a job back in the queue to be built again from scratch.
+   *
+   * This exists because a transaction the chain rejected cannot be retried as it stands.
+   * The signed bytes are the same bytes, so the same signature goes back and the program
+   * rejects it for the same reason, every time, until the attempt budget runs out. What
+   * actually changes between attempts is the chain's state, so the only way a retry can
+   * succeed is a freshly built transaction on a fresh blockhash.
+   *
+   * That case is not hypothetical. commit_game_round for the round after a finalized one
+   * raced the previous round's settlement, was rejected once, and the job was terminal:
+   * the house had no active round and nothing would ever open one again, reported by
+   * nothing at all. Rebuilding turns that into an ordinary retry.
+   *
+   * The chain's own reason is kept in error_code so the operator can still see why the
+   * first attempt failed.
+   */
+  markRebuild(
+    job: JobRecord,
+    errorCode: string,
+    nextAttemptAt: number,
+    now = Date.now(),
+  ): JobRecord {
+    this.run(
+      `UPDATE jobs SET status = 'retry', error_code = ?, signature = NULL, blockhash = NULL,
+                       last_valid_block_height = NULL, signed_transaction = NULL,
+                       next_attempt_at = ?, updated_at = ?
+        WHERE idempotency_key = ?`,
+      [errorCode, nextAttemptAt, now, job.idempotencyKey],
+    );
+    return this.get(job.idempotencyKey) as JobRecord;
+  }
+
   markRetry(job: JobRecord, errorCode: string, nextAttemptAt: number, now = Date.now()): JobRecord {
     this.run(
       "UPDATE jobs SET status = 'retry', error_code = ?, next_attempt_at = ?, updated_at = ? WHERE idempotency_key = ?",
@@ -410,6 +443,32 @@ export class JobStore {
       `UPDATE jobs SET status = 'retry', signature = NULL, blockhash = NULL, last_valid_block_height = NULL,
        signed_transaction = NULL, observed_slot = NULL, confirmation_status = NULL,
        error_code = NULL, next_attempt_at = ?, updated_at = ? WHERE idempotency_key = ? AND status = 'expired_unknown'`,
+      [nextAttemptAt, now, job.idempotencyKey],
+    );
+    return this.get(job.idempotencyKey) as JobRecord;
+  }
+
+  /**
+   * The same replacement for a job that failed rather than one whose outcome is unknown.
+   *
+   * A failed job is safe to replace for a different reason: the chain said no, so nothing
+   * landed, and there is no money to have moved. The obstacle was that nothing could
+   * recover one, which is how a single rejected commit left the house with no active round
+   * and no way to ever open another. The retry budget covers the common races; this covers
+   * everything else, and it stays an explicit operator decision either way.
+   */
+  prepareReplacementAfterFailure(
+    job: JobRecord,
+    nextAttemptAt: number,
+    now = Date.now(),
+  ): JobRecord {
+    if (job.status !== "failed") {
+      throw new Error("replacement is only allowed for a failed job");
+    }
+    this.run(
+      `UPDATE jobs SET status = 'retry', signature = NULL, blockhash = NULL, last_valid_block_height = NULL,
+       signed_transaction = NULL, observed_slot = NULL, confirmation_status = NULL,
+       next_attempt_at = ?, updated_at = ? WHERE idempotency_key = ? AND status = 'failed'`,
       [nextAttemptAt, now, job.idempotencyKey],
     );
     return this.get(job.idempotencyKey) as JobRecord;

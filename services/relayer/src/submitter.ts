@@ -147,6 +147,15 @@ function isRetryableError(error: unknown): boolean {
   return false;
 }
 
+/**
+ * How many times a transaction the chain rejected is rebuilt before the job is terminal.
+ *
+ * Small on purpose. The point is to ride out a race with the previous round, not to keep
+ * paying fees for something that will never land, so the budget is spent in about a minute
+ * and anything still failing after that is treated as the real answer.
+ */
+const MAX_ONCHAIN_ATTEMPTS = 5;
+
 export class Relayer {
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
@@ -267,6 +276,18 @@ export class Relayer {
       // timing problem. It cost a long investigation to find this, and any operator
       // hitting it would have no way to get further.
       const reason = describeChainError(status.err);
+      // Whether a rejection is permanent or merely early depends on chain state that moves
+      // on its own: a commit that raced the previous round's settlement is rejected once and
+      // accepted on a later attempt, and a reveal built against a seed the round has not
+      // committed yet is the same shape. Rebuilt and retried a bounded number of times,
+      // then terminal, so a deterministic failure still stops.
+      if (job.attempts < MAX_ONCHAIN_ATTEMPTS) {
+        const delay = retryDelay(job.attempts);
+        console.warn(
+          `[relayer] ${job.action} ${job.idempotencyKey} rejected on chain (attempt ${job.attempts}): ${reason}. Rebuilding and retrying in ${Math.round(delay / 1000)}s`,
+        );
+        return this.options.store.markRebuild(job, reason, this.now() + delay, this.now());
+      }
       console.warn(`[relayer] ${job.action} ${job.idempotencyKey} failed on chain: ${reason}`);
       return this.options.store.markFailed(job, reason, this.now());
     }

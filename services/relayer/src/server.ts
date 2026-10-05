@@ -276,14 +276,21 @@ export function createRelayerServer(
         // it might have landed. But without a way to make the call at all, such a job
         // is a permanent dead end that only a database edit can clear. This is that
         // way, and it says in as many words that it is the operator's decision.
-        if (job.status !== "expired_unknown") {
-          return errorResponse(
-            `only an expired-unknown job can be requeued, and this one is ${job.status}`,
-            409,
-          );
+        if (job.status === "expired_unknown") {
+          const replaced = store.prepareReplacementAfterExpiry(job, Date.now() + 1_000);
+          return jsonResponse({ job: publicJob(replaced), operatorDecision: true });
         }
-        const replaced = store.prepareReplacementAfterExpiry(job, Date.now() + 1_000);
-        return jsonResponse({ job: publicJob(replaced), operatorDecision: true });
+        if (job.status === "failed") {
+          // Safe in a way the unknown case is not: the chain rejected the transaction, so
+          // nothing landed. Still an operator's call, because it is the only way back from
+          // a job whose retry budget ran out.
+          const replaced = store.prepareReplacementAfterFailure(job, Date.now() + 1_000);
+          return jsonResponse({ job: publicJob(replaced), operatorDecision: true });
+        }
+        return errorResponse(
+          `only an expired-unknown or failed job can be requeued, and this one is ${job.status}`,
+          409,
+        );
       }
       return errorResponse("not found", 404);
     },
