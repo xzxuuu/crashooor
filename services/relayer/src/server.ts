@@ -52,6 +52,9 @@ export type RelayerServerOptions = {
   relayer?: Relayer;
   worker?: RelayerWorker;
   workerPollIntervalMs?: number;
+  /** Used only to read the authority's balance for health. */
+  rpcUrl?: string;
+  authorityAddress?: string | null;
 };
 
 /**
@@ -106,6 +109,48 @@ function authorized(request: Request, token: string | undefined): boolean {
 export type RelayerHttpServer = ReturnType<typeof Bun.serve> & {
   relayerWorker: RelayerWorker | null;
 };
+
+/** Rent for one GameRound account, which is what a round costs the authority to open. */
+const ROUND_ACCOUNT_RENT_LAMPORTS = 6_121_400n;
+
+async function feePayerState(
+  authorityAddress: string | null | undefined,
+  rpcUrl: string | undefined,
+): Promise<{
+  address: string | null;
+  balanceLamports: string | null;
+  roundsRemaining: number | null;
+  canFundRound: boolean | null;
+}> {
+  const address = authorityAddress ?? null;
+  if (address === null || rpcUrl === undefined) {
+    return { address, balanceLamports: null, roundsRemaining: null, canFundRound: null };
+  }
+  try {
+    const response = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getBalance",
+        params: [address, { commitment: "confirmed" }],
+      }),
+    });
+    const body = (await response.json()) as { result?: { value?: number } };
+    const lamports = BigInt(body.result?.value ?? 0);
+    const rounds = Number(lamports / ROUND_ACCOUNT_RENT_LAMPORTS);
+    return {
+      address,
+      balanceLamports: lamports.toString(),
+      roundsRemaining: rounds,
+      canFundRound: rounds > 0,
+    };
+  } catch {
+    // Health that cannot answer this is still health that answers the rest.
+    return { address, balanceLamports: null, roundsRemaining: null, canFundRound: null };
+  }
+}
 
 export function createRelayerServer(
   store: JobStore,
@@ -165,6 +210,14 @@ export function createRelayerServer(
             // only useful next to the recent one rather than instead of it.
             failedJobs: store.countByStatus("failed"),
             failedJobsLastHour: store.countByStatusSince("failed", Date.now() - 3_600_000),
+            /**
+             * The fee payer's balance, because a drained one is the most common reason a
+             * round stops opening and the chain says nothing useful about it. Every round
+             * creates an account the authority pays rent for, so the wallet drains at a
+             * rate nothing displays, and the failure arrives as a bare custom error code
+             * with no mention of money. Here it is next to the failure count it explains.
+             */
+            feePayer: await feePayerState(options.authorityAddress, options.rpcUrl),
             // Growth is only a problem if nobody can see it coming.
             ...store.counts(),
             recentFailures: store.recentFailures().map((job) => ({
@@ -307,6 +360,8 @@ if (import.meta.main) {
   const runtime = await createRelayerRuntime(Bun.env);
   const server = createRelayerServer(runtime.store, Number(Bun.env.RELAYER_PORT ?? 8788), {
     relayer: runtime.relayer,
+    rpcUrl: Bun.env.RELAYER_RPC_URL,
+    authorityAddress: runtime.authorityAddress,
   });
   if (!runtime.relayer.hasInstructionResolver) {
     console.warn(

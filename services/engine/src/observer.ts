@@ -443,6 +443,30 @@ export class EngineChainObserver {
   private readonly onError: (error: unknown) => void;
   private readonly onBlocked: (blocked: ObserverBlockage[]) => void;
   private lastBlocked: ObserverBlockage[] = [];
+  /**
+   * Steps the relayer itself refused, learned by asking it rather than by observing them.
+   *
+   * The observer only knows what it could not do itself. Once it has handed a step over,
+   * the chain's answer to that step is the relayer's business, and a step the relayer
+   * rejected left the engine reporting nothing at all: healthy observer, no blockage, no
+   * round moving. That is how a spent fee payer took the house down silently, because the
+   * engine had asked for a round once and never heard back, and had no way to ask again.
+   */
+  private relayBlockages: ObserverBlockage[] = [];
+  /**
+   * Keys planned on the most recent poll.
+   *
+   * This, and not what has been enqueued, is what says whether a step is still needed.
+   * The two differ exactly when a step is not being sent: an enqueue that is refused, or
+   * one already made, leaves the house needing a step nobody is retrying. Matching against
+   * what was sent therefore reports nothing at the exact moment a blockage exists.
+   */
+  private plannedKeys: ReadonlySet<string> = new Set();
+
+  /** Replaces the relayer-sourced blockages. Called from outside on a timer. */
+  setRelayBlockages(entries: ObserverBlockage[]): void {
+    this.relayBlockages = entries;
+  }
   private readonly publish: (view: ChainView) => void;
   /**
    * Keys already handed to the relayer, so a poll that plans the same step again does not
@@ -460,6 +484,11 @@ export class EngineChainObserver {
   private readonly enqueued = new Set<string>();
 
   private static readonly MAX_ENQUEUED_KEYS = 4096;
+
+  /** The keys the last poll planned, which is what the relayer probe matches against. */
+  plannedStepKeys(): ReadonlySet<string> {
+    return this.plannedKeys;
+  }
 
   /** Test seam: the retained keys, so the bound can be asserted rather than assumed. */
   enqueuedKeys(): string[] {
@@ -513,7 +542,7 @@ export class EngineChainObserver {
    * own.
    */
   get blocked(): readonly ObserverBlockage[] {
-    return this.lastBlocked;
+    return [...this.lastBlocked, ...this.relayBlockages];
   }
 
   async poll(): Promise<RelayIntent[]> {
@@ -526,6 +555,11 @@ export class EngineChainObserver {
     const steps = planRelaySteps(view);
     const intents: RelayIntent[] = [];
     const blocked: ObserverBlockage[] = [];
+    const planned = new Set<string>();
+    for (const step of steps) {
+      planned.add(`${step.kind}:${step.roundId === null ? "" : step.roundId.toString()}`);
+    }
+    this.plannedKeys = planned;
     for (const step of steps) {
       let rejected: string | null = null;
       const intent = await materializeIntent(step, view, this.seed, (reason) => {

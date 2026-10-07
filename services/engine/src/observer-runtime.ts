@@ -3,6 +3,8 @@ import {
   type ChainView,
   createSeedCandidateSource,
   EngineChainObserver,
+  type ObserverBlockage,
+  type ObserverStepKind,
   type SeedCandidate,
 } from "./observer";
 import { ChainReconciler, type ReconcilerRuntime } from "./reconciler";
@@ -63,6 +65,56 @@ export type ObserverRuntime = {
 function cursorFrom(batch: string | null): string | null {
   if (batch === null) return null;
   return /cursor is at index (\d+)/.exec(batch)?.[1] ?? null;
+}
+
+/** Actions the engine asks the relayer for. Anything else is not ours to report on. */
+const ENGINE_ACTIONS: ReadonlySet<ObserverStepKind> = new Set<ObserverStepKind>([
+  "commit_game_round",
+  "close_betting",
+  "finalize_round",
+  "settle_cashout",
+  "refund_expired_round",
+  "expire_round",
+]);
+
+/** How often to ask the relayer whether the steps this engine handed it landed. */
+const RELAY_PROBE_INTERVAL_MS = 15_000;
+
+type RelayerHealth = {
+  recentFailures?: { idempotencyKey?: string; action?: string; errorCode?: string | null }[];
+};
+
+/**
+ * Turns the relayer's recent failures into blockages the engine reports.
+ *
+ * Pure, so it can be tested without a relayer. The mapping is deliberately narrow: only
+ * actions this engine asks for, and only ones it still needs, so a stale failure from long
+ * ago does not read as a current problem. "Still needs" is the engine's planned steps, not
+ * its enqueued ones, because a step that is not being sent is precisely when this matters.
+ */
+export function relayBlockagesFrom(
+  health: RelayerHealth,
+  needed: ReadonlySet<string>,
+): ObserverBlockage[] {
+  const out: ObserverBlockage[] = [];
+  for (const failure of health.recentFailures ?? []) {
+    const key = failure.idempotencyKey;
+    const action = failure.action;
+    if (key === undefined || action === undefined) continue;
+    if (!ENGINE_ACTIONS.has(action as ObserverStepKind)) continue;
+    if (!needed.has(key)) continue;
+    const suffix = key.slice(action.length + 1);
+    const roundId = /^\d+$/.test(suffix) ? suffix : null;
+    out.push({
+      step: action as ObserverStepKind,
+      roundId,
+      reason:
+        `the relayer rejected this step and stopped retrying it: ` +
+        `${failure.errorCode ?? "no reason reported"}. Nothing advances until it succeeds.`,
+      batch: null,
+    });
+  }
+  return out;
 }
 
 export async function createObserverRuntimeFromEnv(
@@ -181,10 +233,37 @@ export async function createObserverRuntimeFromEnv(
     },
     publish: (view) => publisher(view),
   });
+  /**
+   * Ask the relayer whether the steps this engine handed it actually landed.
+   *
+   * The observer enqueues once and never hears back, so a step the relayer rejected left
+   * the engine reporting nothing: healthy, unblocked, with no round moving and no reason
+   * anywhere. This is that missing half. It runs on a timer rather than per poll because
+   * it is an extra HTTP call and the answer changes on the scale of a relayer retry, not a
+   * second. A probe that cannot reach the relayer is ignored rather than reported: the
+   * relayer being unreachable is already visible as its own health, and guessing from a
+   * failed probe would invent a blockage that may not exist.
+   */
+  const relayProbe = setInterval(() => {
+    void (async () => {
+      try {
+        const response = await fetch(`${relayerUrl}/health`);
+        if (!response.ok) return;
+        const health = (await response.json()) as RelayerHealth;
+        observer.setRelayBlockages(relayBlockagesFrom(health, observer.plannedStepKeys()));
+      } catch {
+        // See above: silence here is correct.
+      }
+    })();
+  }, RELAY_PROBE_INTERVAL_MS);
+
   return {
     observer,
     reconciler,
-    stop: () => observer.stop(),
+    stop: async () => {
+      clearInterval(relayProbe);
+      await observer.stop();
+    },
     publish: (view) => publisher(view),
     onPublisher: (fn) => {
       publisher = fn;
