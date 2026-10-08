@@ -1,3 +1,4 @@
+import type { DecodedUserBet } from "@crashooor/chain";
 import {
   BPS_DENOMINATOR,
   bytesEqual,
@@ -353,6 +354,55 @@ export class RoundController {
     return this.snapshotRound();
   }
 
+  /**
+   * Folds the bets the chain reports into this round's counters, once each.
+   *
+   * The controller's bet counters were only ever advanced by applyBet, which nothing in
+   * the engine calls: bets are placed by players, not by the engine. So betCount,
+   * totalStake and reservedPayout sat at zero for the whole life of every round and were
+   * published as though they were real, which is how the live table showed no bets in a
+   * round that had one on chain.
+   *
+   * Separate from applyBet on purpose. That one validates a bet the engine is about to make
+   * and asserts the cap, and it is not idempotent, so folding observed bets through it would
+   * double count on every poll. This one is keyed by player, so polling the same round a
+   * thousand times adds each bet once, and it keeps working after betting closes, since a
+   * bet placed in the last seconds before close is still a bet the round has.
+   */
+  applyObservedBets(
+    bets: readonly Pick<
+      DecodedUserBet,
+      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
+    >[],
+  ): void {
+    if (this.round === null) return;
+    if (
+      this.round.phase === "finalized" ||
+      this.round.phase === "settling" ||
+      this.round.phase === "settled"
+    ) {
+      // The outcome is fixed; counters written now would contradict the settled totals.
+      return;
+    }
+    for (const bet of bets) {
+      if (bet.roundId !== this.round.roundId) continue;
+      const key = `${bet.roundId}:${bet.player}`;
+      if (this.observedBetKeys.has(key)) continue;
+      // Checked for shape as well as for sign. These come from decoding accounts the
+      // engine did not write, and one that does not decode cleanly must not take out the
+      // reconcile loop with it: the round would stop advancing because a single bet could
+      // not be added up.
+      if (typeof bet.stakeLamports !== "bigint" || bet.stakeLamports <= 0n) continue;
+      if (typeof bet.autoCashoutBps !== "number" || !Number.isFinite(bet.autoCashoutBps)) continue;
+      if (bet.autoCashoutBps <= 0) continue;
+      this.observedBetKeys.add(key);
+      this.round.betCount += 1n;
+      this.round.totalStakeLamports += bet.stakeLamports;
+      this.round.reservedPayoutLamports +=
+        (bet.stakeLamports * BigInt(bet.autoCashoutBps)) / BPS_DENOMINATOR;
+    }
+  }
+
   applyBet(input: { roundId: bigint; stakeLamports: bigint; autoCashoutBps: bigint }): void {
     if (!this.round || this.round.roundId !== input.roundId || this.round.phase !== "betting") {
       throw new Error("bet does not match the active betting round");
@@ -508,6 +558,7 @@ export class RoundController {
   // Snake case, because this rides on the wire snapshot and every other field there is
   // snake case. Emitting camelCase here instead meant clients looking for crash_bps found
   // nothing and the list came back empty with no error anywhere.
+  private readonly observedBetKeys = new Set<string>();
   private readonly recentResults: {
     round_id: string;
     crash_bps: string;

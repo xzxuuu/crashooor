@@ -1,4 +1,4 @@
-import type { DecodedGameRound } from "@crashooor/chain";
+import type { DecodedGameRound, DecodedUserBet } from "@crashooor/chain";
 import type { ChainView } from "./observer";
 import type { EngineRound, FinalizationObservation, RoundController } from "./state";
 
@@ -9,6 +9,12 @@ export type ReconcilerRuntime = {
   startRound: (seed: Uint8Array, startServerTimeMs?: number) => EngineRound;
   requestFinalization: (atMs?: number) => EngineRound | null;
   confirmFinalizedFromChain: (observation: FinalizationObservation) => EngineRound;
+  applyObservedBets: (
+    bets: readonly Pick<
+      DecodedUserBet,
+      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
+    >[],
+  ) => EngineRound | null;
   settleRound: () => EngineRound | null;
   /**
    * Moves the round to expired so refunds become possible. Only reachable once
@@ -228,6 +234,17 @@ export class ChainReconciler {
 
     if (current === null) {
       return { steps, roundId: round.roundId };
+    }
+
+    // Fold the chain's bets into the round before anything reads its counters. The round's
+    // own bet count, staked total and reserved payout are published to every client, and
+    // without this they were zero for every round the engine ever ran.
+    if (
+      current.phase !== "finalized" &&
+      current.phase !== "settling" &&
+      current.phase !== "settled"
+    ) {
+      current = this.runtime.applyObservedBets(view.bets) ?? current;
     }
 
     if (current.phase === "betting") {

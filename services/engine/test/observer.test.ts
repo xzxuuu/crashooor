@@ -767,6 +767,7 @@ describe("chain reconciler", () => {
         get current() {
           return held;
         },
+        applyObservedBets: () => held,
         abandonRound: (roundId: bigint) => {
           if (held === null || held.roundId !== roundId) return false;
           held = null;

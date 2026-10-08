@@ -1,3 +1,4 @@
+import type { DecodedUserBet } from "@crashooor/chain";
 import {
   CURVE_RATE_PER_SECOND,
   decodeWireEvent,
@@ -213,6 +214,23 @@ export class EngineRuntime {
       this.requestFinalizationFromProjection(startServerTimeMs, projection);
     }
     return this.controller.current ?? round;
+  }
+
+  /**
+   * Folds the bets the chain reports into the round being published.
+   *
+   * This is what makes the round's own numbers mean anything. The engine does not place
+   * bets, so nothing else ever advanced betCount, totalStake or reservedPayout, and the
+   * snapshot published zeros for a round that had real bets on it.
+   */
+  applyObservedBets(
+    bets: readonly Pick<
+      DecodedUserBet,
+      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
+    >[],
+  ): EngineRound | null {
+    this.controller.applyObservedBets(bets);
+    return this.controller.current;
   }
 
   applyBet(input: { roundId: bigint; stakeLamports: bigint; autoCashoutBps: bigint }): void {
