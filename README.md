@@ -206,4 +206,43 @@ bun run dev:relayer              # relayer HTTP API
 bun run dev:web                  # Next.js client
 ```
 
+### Running the whole stack
+
+`bun run dev:devnet` starts the relayer, the engine and the web app together, generates a
+seed batch if one is missing, and supervises them: a service that dies is restarted, and a
+crash loop is reported rather than hidden. Use it rather than the three commands above when
+you want a working game.
+
+```bash
+bun run dev:devnet
+# web        http://localhost:3000
+# engine     ws://127.0.0.1:8787   health: curl -s localhost:8787/health
+# relayer    http://127.0.0.1:8788  health: curl -s localhost:8788/health
+```
+
+Both health endpoints are worth knowing. They answer the question you actually have when
+nothing is happening, which is not "is it up" but "what is it waiting for": the engine
+lists what it cannot do and what the relayer refused on its behalf, and the relayer reports
+the authority's balance as **rounds remaining**, next to its failure count.
+
+### Two things that will stop it, and neither is a bug
+
+**The relayer authority runs out of SOL.** Every round creates a `GameRound` account that the
+authority pays rent for, `0.0061214` SOL, so a wallet funds roughly 163 rounds per SOL and
+drains at a rate nothing displays. When it is empty, rounds stop opening and the chain's only
+complaint is a bare `Custom: 1`. The launcher re-checks every two minutes and reports rounds
+remaining; `curl -s localhost:8788/health` reports `feePayer.canFundRound`. Top it up from a
+devnet faucet: `solana airdrop` against the public endpoint is rate limited and answers
+"airdrop request failed", so use a faucet web UI.
+
+**The seed batch runs out.** The batch is finite, and the last round that can be revealed from
+it is the last one that opens. The engine stops with a blockage naming the cursor it needs and
+prints the command that fixes it; run it and restart the engine, which reads the manifest once
+at startup.
+
+```bash
+bun run scripts/generate-seeds.ts --output seed-data/batch-0 --count 64 \
+  --dev --start-index <cursor from the blockage> --random-master-seed
+```
+
 Pinned toolchain: Anchor 1.2.0, Solana/Agave 3.1.10, Bun 1.4.2.
