@@ -1,4 +1,3 @@
-import type { DecodedUserBet } from "@crashooor/chain";
 import {
   CURVE_RATE_PER_SECOND,
   decodeWireEvent,
@@ -15,6 +14,7 @@ import {
 import { StreamBroadcaster } from "./broadcaster";
 import type { EventBus } from "./bus";
 import { DriftFreeScheduler, type ScheduledTick, type SchedulerClock } from "./scheduler";
+import type { ObservedBet } from "./state";
 import {
   type EngineRound,
   type FinalizationObservation,
@@ -223,12 +223,7 @@ export class EngineRuntime {
    * bets, so nothing else ever advanced betCount, totalStake or reservedPayout, and the
    * snapshot published zeros for a round that had real bets on it.
    */
-  applyObservedBets(
-    bets: readonly Pick<
-      DecodedUserBet,
-      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
-    >[],
-  ): EngineRound | null {
+  applyObservedBets(bets: readonly ObservedBet[]): EngineRound | null {
     this.controller.applyObservedBets(bets);
     return this.controller.current;
   }

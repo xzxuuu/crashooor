@@ -77,6 +77,16 @@ export type RoundControllerOptions = {
   requireMerkleProof?: boolean;
 };
 
+/**
+ * The fields the engine needs from a bet the chain reports. Everything else about the
+ * account is irrelevant to the engine's own counters, and naming them once keeps the
+ * controller, the runtime and the reconciler from drifting apart on what "a bet" means.
+ */
+export type ObservedBet = Pick<
+  DecodedUserBet,
+  "roundId" | "player" | "stakeLamports" | "autoCashoutBps" | "status" | "maxPayoutLamports"
+>;
+
 export class RoundController {
   private readonly now: () => number;
   private readonly derive: (seed: Uint8Array, roundId: bigint) => GameOutcome;
@@ -372,19 +382,19 @@ export class RoundController {
   applyObservedBets(
     bets: readonly Pick<
       DecodedUserBet,
-      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
+      "roundId" | "player" | "stakeLamports" | "autoCashoutBps" | "status" | "maxPayoutLamports"
     >[],
   ): void {
     if (this.round === null) return;
-    if (
+    // A finalized round still has settlements to record, so only the counting loop is
+    // skipped here. Returning instead would strand settleObservedBets below, and the round
+    // would carry a real bet count with a settled count stuck at zero, which is the exact
+    // state the settle guard refuses.
+    const outcomeFixed =
       this.round.phase === "finalized" ||
       this.round.phase === "settling" ||
-      this.round.phase === "settled"
-    ) {
-      // The outcome is fixed; counters written now would contradict the settled totals.
-      return;
-    }
-    for (const bet of bets) {
+      this.round.phase === "settled";
+    for (const bet of outcomeFixed ? [] : bets) {
       if (bet.roundId !== this.round.roundId) continue;
       const key = `${bet.roundId}:${bet.player}`;
       if (this.observedBetKeys.has(key)) continue;
@@ -400,6 +410,51 @@ export class RoundController {
       this.round.totalStakeLamports += bet.stakeLamports;
       this.round.reservedPayoutLamports +=
         (bet.stakeLamports * BigInt(bet.autoCashoutBps)) / BPS_DENOMINATOR;
+    }
+    this.settleObservedBets(bets);
+  }
+
+  /**
+   * Advances the settled and refunded counters from the bets the chain reports.
+   *
+   * These were only ever moved by a method nothing calls, the same mistake the bet counters
+   * were making. It was invisible while betCount was always zero, because a round with no
+   * bets trivially satisfied settle(). Making the bet count honest exposed it: with a real
+   * betCount and a settledBets stuck at zero, the guard before settling could never pass,
+   * so a round that players had bet on could never settle in the engine at all.
+   */
+  private settleObservedBets(bets: readonly ObservedBet[]): void {
+    if (this.round === null) return;
+    if (
+      this.round.phase !== "finalized" &&
+      this.round.phase !== "settling" &&
+      this.round.phase !== "expired"
+    ) {
+      return;
+    }
+    for (const bet of bets) {
+      if (bet.roundId !== this.round.roundId) continue;
+      if (bet.status === "Pending" || bet.status === "Won") continue;
+      const key = `${bet.roundId}:${bet.player}`;
+      if (this.observedSettledKeys.has(key)) continue;
+      if (typeof bet.maxPayoutLamports !== "bigint") continue;
+      this.observedSettledKeys.add(key);
+      // The reserve this bet was holding is released with it. Paid, lost or refunded, the
+      // payout will never be claimed against, and leaving it reserved meant the guard
+      // before settling could never pass: a round anyone had bet on was refused the same
+      // way twice over, once for unsettled counters and once for reserves it had no way to
+      // let go of.
+      const reserved = (bet.stakeLamports * BigInt(bet.autoCashoutBps)) / BPS_DENOMINATOR;
+      this.round.reservedPayoutLamports -=
+        this.round.reservedPayoutLamports < reserved ? this.round.reservedPayoutLamports : reserved;
+      if (bet.status === "Refunded") {
+        this.round.refundedBets += 1n;
+        continue;
+      }
+      this.round.settledBets += 1n;
+      if (bet.status === "Paid") {
+        this.round.actualPayoutLamports += bet.maxPayoutLamports;
+      }
     }
   }
 
@@ -559,6 +614,7 @@ export class RoundController {
   // snake case. Emitting camelCase here instead meant clients looking for crash_bps found
   // nothing and the list came back empty with no error anywhere.
   private readonly observedBetKeys = new Set<string>();
+  private readonly observedSettledKeys = new Set<string>();
   private readonly recentResults: {
     round_id: string;
     crash_bps: string;

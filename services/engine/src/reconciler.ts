@@ -1,6 +1,6 @@
-import type { DecodedGameRound, DecodedUserBet } from "@crashooor/chain";
+import type { DecodedGameRound } from "@crashooor/chain";
 import type { ChainView } from "./observer";
-import type { EngineRound, FinalizationObservation, RoundController } from "./state";
+import type { EngineRound, FinalizationObservation, ObservedBet, RoundController } from "./state";
 
 export type CommitInput = Parameters<RoundController["commit"]>[0];
 
@@ -9,12 +9,7 @@ export type ReconcilerRuntime = {
   startRound: (seed: Uint8Array, startServerTimeMs?: number) => EngineRound;
   requestFinalization: (atMs?: number) => EngineRound | null;
   confirmFinalizedFromChain: (observation: FinalizationObservation) => EngineRound;
-  applyObservedBets: (
-    bets: readonly Pick<
-      DecodedUserBet,
-      "roundId" | "player" | "stakeLamports" | "autoCashoutBps"
-    >[],
-  ) => EngineRound | null;
+  applyObservedBets: (bets: readonly ObservedBet[]) => EngineRound | null;
   settleRound: () => EngineRound | null;
   /**
    * Moves the round to expired so refunds become possible. Only reachable once

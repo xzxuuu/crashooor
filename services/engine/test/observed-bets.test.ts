@@ -18,8 +18,8 @@ const BOB = "Bg5vVqx4gb17RFNpX71aEYXv4PaMSQyqUJh6eGr92Xa3" as Address;
 
 const SEED = new Uint8Array(32).fill(3);
 
-function controller(): RoundController {
-  const instance = new RoundController({ requireMerkleProof: false });
+function controller(now = 100): RoundController {
+  const instance = new RoundController({ requireMerkleProof: false, now: () => now });
   instance.commit({
     roundId: 1n,
     seedCommitment: seedCommitment(SEED),
@@ -31,11 +31,18 @@ function controller(): RoundController {
   return instance;
 }
 
-const bet = (player: Address, stake: bigint, bps = 20_000) => ({
+const bet = (
+  player: Address,
+  stake: bigint,
+  bps = 20_000,
+  status: "Pending" | "Won" | "Lost" | "Paid" | "Refunded" = "Pending",
+) => ({
   roundId: 1n,
   player,
   stakeLamports: stake,
   autoCashoutBps: bps,
+  status,
+  maxPayoutLamports: (stake * BigInt(bps)) / 10_000n,
 });
 
 describe("bets the chain reports", () => {
@@ -109,6 +116,100 @@ describe("bets the chain reports", () => {
     ]);
     expect(round.current?.betCount).toBe(1n);
     expect(round.current?.totalStakeLamports).toBe(10_000_000n);
+  });
+
+  test("a finalized round with bets can settle, which it could not before", () => {
+    // This is the break that making betCount honest exposed. settle() refuses a round
+    // whose settled and refunded bets do not add up to its bet count, and nothing ever
+    // moved those two, so a round anybody had bet on could never settle in the engine.
+    // It was invisible while betCount was always zero, because a round with no bets
+    // satisfies that guard trivially.
+    const round = controller(60_000);
+    round.applyObservedBets([bet(ALICE, 10_000_000n)]);
+    round.start(SEED, 0);
+    round.requestFinalization(60_000);
+    round.confirmFinalizedFromChain({
+      roundId: 1n,
+      instruction: "finalize_round",
+      status: "finalized",
+      signature: "sig",
+      observedAtMs: 60_001,
+    });
+    round.applyObservedBets([bet(ALICE, 10_000_000n, 20_000, "Paid")]);
+
+    expect(round.current?.betCount).toBe(1n);
+    expect(round.current?.settledBets).toBe(1n);
+    expect(round.current?.actualPayoutLamports).toBe(20_000_000n);
+
+    // The counter is what the guard reads, so it is the thing worth asserting.
+    const counters = round.current!;
+    expect(counters.settledBets + counters.refundedBets).toBe(counters.betCount);
+
+    // And the whole point: the round actually settles. Both guards have to pass, the
+    // counters and the reserve, and a paid bet releases its reserve as it settles. Before
+    // this a round anybody had bet on was refused twice over, and neither refusal could
+    // be undone by anything the engine does.
+    expect(() => round.settle()).not.toThrow();
+    expect(round.current?.phase).toBe("settled");
+  });
+
+  test("releases a bet's reserve when it settles, so the round can settle", () => {
+    const round = controller(60_000);
+    round.applyObservedBets([bet(ALICE, 10_000_000n)]);
+    expect(round.current?.reservedPayoutLamports).toBe(20_000_000n);
+
+    round.start(SEED, 0);
+    round.requestFinalization(60_000);
+    round.confirmFinalizedFromChain({
+      roundId: 1n,
+      instruction: "finalize_round",
+      status: "finalized",
+      signature: "sig",
+      observedAtMs: 60_001,
+    });
+    round.applyObservedBets([bet(ALICE, 10_000_000n, 20_000, "Lost")]);
+
+    // Lost, so nothing is paid, and the reserve goes with it.
+    expect(round.current?.reservedPayoutLamports).toBe(0n);
+    expect(round.current?.settledBets).toBe(1n);
+    expect(() => round.settle()).not.toThrow();
+  });
+
+  test("count a refunded bet as refunded rather than settled", () => {
+    const round = controller();
+    round.applyObservedBets([bet(ALICE, 10_000_000n)]);
+    round.expire(10, 0);
+    round.applyObservedBets([bet(ALICE, 10_000_000n, 20_000, "Refunded")]);
+    expect(round.current?.refundedBets).toBe(1n);
+    expect(round.current?.settledBets).toBe(0n);
+    expect(round.current?.betCount).toBe(1n);
+  });
+
+  test("do not count a bet as settled while it is still pending", () => {
+    // Won is not terminal for the purpose of settling: the payout has not moved yet.
+    const round = controller();
+    round.applyObservedBets([bet(ALICE, 10_000_000n, 20_000, "Won")]);
+    expect(round.current?.settledBets).toBe(0n);
+    expect(round.current?.betCount).toBe(1n);
+  });
+
+  test("count a settlement once however often it is seen", () => {
+    const round = controller(60_000);
+    round.applyObservedBets([bet(ALICE, 10_000_000n)]);
+    round.start(SEED, 0);
+    round.requestFinalization(60_000);
+    round.confirmFinalizedFromChain({
+      roundId: 1n,
+      instruction: "finalize_round",
+      status: "finalized",
+      signature: "sig",
+      observedAtMs: 60_001,
+    });
+    for (let poll = 0; poll < 10; poll += 1) {
+      round.applyObservedBets([bet(ALICE, 10_000_000n, 20_000, "Paid")]);
+    }
+    expect(round.current?.settledBets).toBe(1n);
+    expect(round.current?.actualPayoutLamports).toBe(20_000_000n);
   });
 
   test("ignore a bet belonging to another round", () => {
