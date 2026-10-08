@@ -458,6 +458,16 @@ export class RoundController {
     }
   }
 
+  /**
+   * Records a bet the engine itself placed. Nothing in the engine does that, because bets
+   * are user-signed, so the path the engine actually runs is applyObservedBets, which folds
+   * in the bets the chain reports.
+   *
+   * Kept because the cap and range checks below are the contract for what a legal bet is,
+   * and they are tested. Worth knowing that it mutates the bankroll projection, which is
+   * published, and that the bankroll is re-read from the chain every poll, so a call here
+   * would be overwritten rather than accumulated.
+   */
   applyBet(input: { roundId: bigint; stakeLamports: bigint; autoCashoutBps: bigint }): void {
     if (!this.round || this.round.roundId !== input.roundId || this.round.phase !== "betting") {
       throw new Error("bet does not match the active betting round");
@@ -498,6 +508,11 @@ export class RoundController {
     stakeLamports: bigint;
     reservedPayoutLamports: bigint;
   }): void;
+  /**
+   * Records a settlement the engine performed. Nothing does, for the same reason as
+   * applyBet: the program settles bets and the engine observes the result. The live path is
+   * applyObservedBets, which releases each bet's reserve as it settles.
+   */
   applySettlement(
     grossPayoutLamports: bigint,
     stakeLamports: bigint,
