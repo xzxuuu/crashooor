@@ -211,6 +211,61 @@ describe("game store history and capacity", () => {
     });
   });
 
+  test("never shows a crash point the chain has not finalized", () => {
+    // The product's central claim is that a crash point appears only when the program
+    // reveals it. The wire layer already refuses a crash on anything but a finalized
+    // event, but the store is what the UI reads, so this pins the invariant where a reader
+    // would look for it: through betting and running there is no crash point to show, at
+    // any point on the curve, and only finalization produces one.
+    const roundId = "7";
+    apply(runningSnapshot(roundId, 0));
+    const running = useGameStore.getState();
+    expect(running.protocolState.round?.crashBps ?? null).toBeNull();
+    expect(running.protocolState.round?.crashTimeMillis ?? null).toBeNull();
+    expect(points().some((point) => point.source === "crash")).toBe(false);
+
+    apply(
+      emitter.next("tick", roundId, {
+        phase: "running",
+        tick: "20",
+        elapsed_ms: "2000",
+        multiplier_bps: "15000",
+        curve_rate: "0.06",
+        tick_period_ms: "50",
+      }),
+    );
+    // The curve has climbed and still there is nothing claiming a crash, which is the
+    // distinction the banner on every page is making.
+    expect(useGameStore.getState().protocolState.round?.crashBps ?? null).toBeNull();
+    expect(points().some((point) => point.source === "crash")).toBe(false);
+
+    // Finalization goes through awaiting_finalization first, and the crash arrives only
+    // with it.
+    apply(
+      emitter.next("round_ready_to_finalize", roundId, {
+        phase: "awaiting_finalization",
+        start_server_time_ms: 1_000_000,
+        elapsed_ms: "2000",
+        tick: "40",
+        curve_rate: "0.06",
+        tick_period_ms: "50",
+        curve_version: "curve-exp-0.06-v1",
+        finalization_required: true,
+      }),
+    );
+    expect(useGameStore.getState().protocolState.round?.crashBps ?? null).toBeNull();
+
+    apply(
+      emitter.next("round_finalized", roundId, {
+        phase: "finalized",
+        crash_bps: "15000",
+        crash_time_millis: "2000",
+      }),
+    );
+    expect(useGameStore.getState().protocolState.round?.crashBps).toBe(15_000n);
+    expect(points().at(-1)).toEqual({ elapsedMs: 2_000, multiplier: 1.5, source: "crash" });
+  });
+
   test("bounds the history and replaces a repeated round", () => {
     for (let index = 1; index <= 25; index += 1) finalizedRound(String(index));
     const history = useGameStore.getState().history;
