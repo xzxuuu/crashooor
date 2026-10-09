@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROGRAM_ID="${PROGRAM_ID:-8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd}"
+PROGRAM_ID="${PROGRAM_ID:-9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f}"
 PORT="${SMOKE_PORT:-}"
 GOSSIP_PORT=""
 FAUCET_PORT=""

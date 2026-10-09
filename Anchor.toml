@@ -7,7 +7,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-crash_bankroll = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd"
+crash_bankroll = "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f"
 
 [provider]
 cluster = "Localnet"

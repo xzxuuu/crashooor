@@ -368,6 +368,78 @@ describe("release artifact in process", () => {
     expect(again.errorName).toBe("SeedBatchAlreadyInitialized");
   });
 
+  test("accepts a replacement once a batch is spent, and keeps the batch that has leaves", async () => {
+    // The house only ever has one seed batch at a time, but it is not stuck with it for
+    // life: commit_game_round clears batch_initialized as it commits the batch's last
+    // index, so the flag is false again the moment the batch is spent and the documented
+    // recovery for an exhausted batch works. This pins that down, because the reset is
+    // one line in commit_game_round and nothing else in the suite proves the two
+    // instructions agree.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+
+    // The batch covers 0 and 1, so exhausting it means running both to completion. The
+    // house holds one round at a time, so round 0 has to be closed and finalized before
+    // round 1 can be committed at all.
+    await commitRound(h, 0n);
+    const [roundZero] = await deriveGameRound(0n);
+    h.clock(START_SECONDS + ROUND_SECONDS);
+    await h.send([buildCloseBetting({ round: roundZero, roundId: 0n })]);
+    h.clock(START_SECONDS + HOUSE_MIN_SECONDS);
+    await h.send([
+      buildFinalizeRound({
+        house: h.house,
+        authority: h.authority,
+        round: roundZero,
+        roundId: 0n,
+        seed: SEED,
+      }),
+    ]);
+    // The second leaf of the batch, not the first: round 1 commits against index 1.
+    await commitRound(h, 1n, SEED_TWO);
+    const spent = decode(h.svm, h.house);
+    expect(spent.batchNextIndex).toBe(2n);
+    expect(spent.batchEndIndex).toBe(2n);
+
+    const replacement = await h.send([
+      buildInitializeSeedBatch({
+        house: h.house,
+        authority: h.authority,
+        root: ROOT,
+        startIndex: 2n,
+        leafCount: 2n,
+        depth: 1,
+      }),
+    ]);
+    expect(replacement.errorText).toBeNull();
+    const renewed = decode(h.svm, h.house);
+    expect(renewed.batchStartIndex).toBe(2n);
+    expect(renewed.batchNextIndex).toBe(2n);
+    expect(renewed.batchEndIndex).toBe(4n);
+  });
+
+  test("still refuses a batch that has leaves left", async () => {
+    // The other half of the rule. Replacing a batch that still has leaves would strand
+    // rounds it was committed to serve, so a house mid-batch must keep the batch it has.
+    const h = await harness();
+    await setUpHouse(h);
+    await setUpBatch(h);
+    await commitRound(h, 0n);
+
+    const midBatch = await h.send([
+      buildInitializeSeedBatch({
+        house: h.house,
+        authority: h.authority,
+        root: ROOT,
+        startIndex: 1n,
+        leafCount: 2n,
+        depth: 1,
+      }),
+    ]);
+    expect(midBatch.errorName).toBe("SeedBatchAlreadyInitialized");
+  });
+
   test("refuses a commit whose proof does not reach the batch root", async () => {
     const h = await harness();
     await setUpHouse(h);

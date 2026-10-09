@@ -760,11 +760,20 @@ export async function rehearseOps(options: Options): Promise<OpsRehearsalResult>
   // happened. Polling to a deadline is the difference between a slow write and a
   // wrong answer.
   async function fetchAccountForHouse() {
-    const fetched = await fetchEncodedAccount(rpc, address(house as never), {
-      commitment: "confirmed",
-    });
-    if (!fetched.exists) throw new Error("the house was not visible after being created");
-    return fetched;
+    // Polls for the same reason fetchAccount below does, and this read is the one most
+    // exposed to it: it runs immediately after the transaction that created the house,
+    // so a single read races the account becoming visible and reports a house that is
+    // provably there as never having been created. That is a wrong answer to a slow
+    // write, and it is the difference between a bootstrap that retries and one that
+    // fails on a fresh deployment.
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const fetched = await fetchEncodedAccount(rpc, address(house as never), {
+        commitment: "confirmed",
+      });
+      if (fetched.exists) return fetched;
+      await Bun.sleep(1000);
+    }
+    throw new Error("the house was still not visible 30 seconds after being created");
   }
 
   async function fetchAccount(pda: string) {

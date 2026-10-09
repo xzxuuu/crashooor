@@ -17,6 +17,7 @@ import { readFileSync } from "node:fs";
 import {
   buildDeposit,
   buildPlaceBet,
+  decodeKnownAccount,
   deriveAssociatedTokenAddress,
   deriveGameRound,
   deriveHouseBankroll,
@@ -24,7 +25,14 @@ import {
   deriveHsolMint,
   deriveUserBet,
 } from "@crashooor/chain";
-import { createKeyPairSignerFromBytes, type Instruction, type KeyPairSigner } from "@solana/kit";
+import {
+  address,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  fetchEncodedAccount,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { createKitRpcAdapter } from "../services/relayer/src/rpc";
 import { KitTransactionExecutor } from "../services/relayer/src/submitter";
 
@@ -101,7 +109,29 @@ const [vaultPda] = await deriveHouseBankrollVault();
 const [mintPda] = await deriveHsolMint();
 const [roundPda] = await deriveGameRound(roundId);
 
-console.log(`round ${roundId} ${roundPda}`);
+// A bet is refused when its worst case payout, stake times target, is over the round's
+// cap, and the cap is set when the round is committed from whatever surplus the house
+// held at that moment. So the stakes are sized from the cap rather than fixed: a fixed
+// stake that worked against a funded house is BetExceedsPayoutCap against a thin one,
+// which says nothing about the thing this script is here to exercise.
+const readRpc = createSolanaRpc(url as never);
+const roundAccount = await fetchEncodedAccount(readRpc, address(roundPda), {
+  commitment: "confirmed",
+});
+if (!roundAccount.exists) throw new Error(`round ${roundId} does not exist`);
+const cap = (decodeKnownAccount(roundAccount.data) as unknown as { payoutCapLamports: bigint })
+  .payoutCapLamports;
+console.log(`round ${roundId} ${roundPda} payout cap ${cap} lamports`);
+
+for (const player of PLAYERS) {
+  const worstCase = (player.stakeLamports * BigInt(player.autoCashoutBps)) / 10_000n;
+  if (worstCase > cap) {
+    player.stakeLamports = (cap * 2n) / BigInt(player.autoCashoutBps);
+    console.log(
+      `  ${player.label} stake reduced to ${player.stakeLamports} so its worst case fits the cap`,
+    );
+  }
+}
 
 for (const config of PLAYERS) {
   const player = await createKeyPairSignerFromBytes(

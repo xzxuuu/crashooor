@@ -108,7 +108,14 @@ if (!(await artifact.exists())) {
   }
 }
 
-const keypairPath = Bun.env.RELAYER_AUTHORITY_KEYPAIR ?? Bun.env.DEPLOY_KEYPAIR ?? null;
+// Defaults to the same path deploy:program uses rather than to nothing. Without a
+// signer `solana program show` exits "No default signer found", which reads as a
+// deployment of 0 bytes and warns that the client cannot drive a program that is
+// deployed and matching.
+const keypairPath =
+  Bun.env.RELAYER_AUTHORITY_KEYPAIR ??
+  Bun.env.DEPLOY_KEYPAIR ??
+  `${root}/target/deploy/crash_bankroll-keypair.json`;
 if (keypairPath === null) {
   record(
     "warning",
@@ -191,16 +198,7 @@ const README_NOTE = "The client is ahead of the deployed program";
         // found" without one, which is how this check silently produced nothing on
         // any machine without an ambient solana config.
         const shown = Bun.spawnSync(
-          [
-            "solana",
-            "--url",
-            "devnet",
-            "--keypair",
-            `${root}/target/deploy/crash_bankroll-keypair.json`,
-            "program",
-            "show",
-            programId,
-          ],
+          ["solana", "--url", "devnet", "--keypair", keypairPath, "program", "show", programId],
           { stdout: "pipe", stderr: "pipe" },
         );
         const out = new TextDecoder().decode(shown.stdout);
@@ -235,23 +233,32 @@ const README_NOTE = "The client is ahead of the deployed program";
         const liveCodeLength = deployedLength;
         let inStep = false;
         if (artifact !== null && liveCodeLength !== null) {
+          // Dumped to a real file rather than to /dev/stdout. Piping the dump
+          // returns 29 bytes more than the artifact on the same program, which is
+          // enough to fail the prefix comparison below and report a healthy
+          // deployment as a stale one.
+          const dumpPath = `${root}/target/tmp/deployed-dump.so`;
           const dumped = Bun.spawnSync(
             [
               "solana",
               "--url",
               "devnet",
               "--keypair",
-              `${root}/target/deploy/crash_bankroll-keypair.json`,
+              keypairPath,
               "program",
               "dump",
               programId,
-              "/dev/stdout",
+              dumpPath,
             ],
             { stdout: "pipe", stderr: "pipe" },
           );
           if (dumped.exitCode === 0 && artifactBytes !== null) {
-            const live = new Uint8Array(dumped.stdout);
+            const dumpedBytes = await Bun.file(dumpPath)
+              .arrayBuffer()
+              .catch(() => null);
+            const live = dumpedBytes === null ? null : new Uint8Array(dumpedBytes);
             inStep =
+              live !== null &&
               live.byteLength >= artifactBytes.byteLength &&
               live
                 .subarray(0, artifactBytes.byteLength)

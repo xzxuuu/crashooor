@@ -1,7 +1,7 @@
 /**
  * Drives one full round against a real cluster.
  *
- * Proven on devnet against 8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd:
+ * Proven on devnet against 9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f:
  * initialize_house, initialize_seed_batch, deposit, place_bet, close_betting,
  * finalize_round and settle_cashout, with both settle outcomes observed (round 2
  * lost, rounds 3 and 4 paid out with the winner balance asserted to increase).

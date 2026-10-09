@@ -12,7 +12,7 @@ import {
   verifyDeployedProgram,
 } from "../scripts/deploy-program";
 
-const PROGRAM_ID = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd";
+const PROGRAM_ID = "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f";
 
 async function keypairFile(): Promise<{ path: string; address: string }> {
   const directory = await mkdtemp(join(tmpdir(), "deploy-keypair-"));
@@ -221,7 +221,7 @@ describe("program deployment", () => {
       url: "https://api.devnet.solana.com",
       keypairPath: "target/deploy/crash_bankroll-keypair.json",
       programPath: "target/deploy/crash_bankroll.so",
-      programId: "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      programId: "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f",
       run: async (_cmd, args) => {
         if (args.includes("balance")) {
           return { code: 0, stdout: "999.000000000 SOL\n", stderr: "" };
@@ -251,7 +251,7 @@ describe("program deployment", () => {
       url: "https://api.devnet.solana.com",
       keypairPath: "target/deploy/crash_bankroll-keypair.json",
       programPath: "target/deploy/crash_bankroll.so",
-      programId: "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      programId: "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f",
       run: thin,
     };
     // An upgrade must not tell the operator it needs a new program data account.
@@ -268,7 +268,7 @@ describe("program deployment", () => {
     let seen: string[] = [];
     await readDeployedProgramLength(
       "devnet",
-      "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd",
+      "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f",
       "target/deploy/crash_bankroll-keypair.json",
       async (_command, args) => {
         seen = args;

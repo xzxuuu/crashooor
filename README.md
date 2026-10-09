@@ -86,7 +86,7 @@ Three tiers of coverage:
 
 ## Deployment
 
-Live on devnet at `8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd`, upgrade
+Live on devnet at `9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f`, upgrade
 authority that same program keypair, so the program can be upgraded and its rent
 reclaimed. The running build is the current 465,400 byte artifact, which added
 `fund_house`. Verification compares the deployed program's leading bytes against

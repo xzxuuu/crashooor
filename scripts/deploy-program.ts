@@ -265,6 +265,15 @@ export async function deployProgram(options: DeployOptions): Promise<{
     "deploy",
     "--url",
     options.url,
+    // Stated outright rather than left to the CLI's own derivation. Left implicit, the
+    // CLI rejected a correct deploy with "Program's authority Some(<other id>) does not
+    // match authority provided <our id>": it resolved the address to the program that
+    // had been deployed from an earlier keypair and compared that account's authority
+    // against the keypair it was handed. Passing the id the rest of this run already
+    // verified removes the inference, so a re-key deploys without having to work out
+    // which of several ids in the tree the CLI preferred.
+    "--program-id",
+    options.programId,
     ...priority,
     ...maxLen,
     "--keypair",

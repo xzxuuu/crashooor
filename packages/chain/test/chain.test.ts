@@ -46,7 +46,7 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "../src";
 
-const player = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd" as Address;
+const player = "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f" as Address;
 
 function u64(value: bigint): Uint8Array {
   const output = new Uint8Array(8);
@@ -82,7 +82,7 @@ function concat(...parts: Uint8Array[]): Uint8Array {
 
 describe("canonical chain package", () => {
   test("uses the checked-in IDL and canonical program ID", () => {
-    expect(PROGRAM_ID).toBe("8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd");
+    expect(PROGRAM_ID).toBe("9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f");
     expect(IDL.address).toBe(PROGRAM_ID);
     expect(IDL.instructions.map((instruction) => instruction.name)).toContain("close_betting");
     expect(IDL.instructions.map((instruction) => instruction.name)).toContain("complete_round");

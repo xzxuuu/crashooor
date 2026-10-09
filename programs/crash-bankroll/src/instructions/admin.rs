@@ -253,6 +253,10 @@ pub fn handle_initialize_seed_batch(
         CrashBankrollError::SeedBatchTooLarge
     );
     let house = &mut ctx.accounts.house;
+    // Only refuses a batch that still has leaves. A spent one is not a conflict:
+    // commit_game_round clears batch_initialized as it commits the batch's last index,
+    // so the flag is already false by the time a replacement is offered and this guard
+    // never sees an exhausted batch at all.
     require!(
         !house.batch_initialized,
         CrashBankrollError::SeedBatchAlreadyInitialized

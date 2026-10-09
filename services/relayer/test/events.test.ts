@@ -8,7 +8,7 @@ import {
   YELLOWSTONE_ADAPTER_BLOCKER,
 } from "../src";
 
-const program = "8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd";
+const program = "9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f";
 
 describe("RPC chain events and fees", () => {
   test("caps the selected priority fee", () => {

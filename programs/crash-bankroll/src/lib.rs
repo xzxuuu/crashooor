@@ -11,7 +11,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd");
+declare_id!("9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f");
 
 #[program]
 pub mod crash_bankroll {

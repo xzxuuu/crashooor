@@ -27,7 +27,7 @@ describe("frozen chain and outcome", () => {
     // The strongest available cross check between this reference implementation
     // and the on-chain one. Round 2 of the devnet rehearsal used a seed of
     // 0x5a repeated 32 times, and finalize_round on
-    // 8nyKLB9PmdXE7GLQf87jVPEx6W8B9pxhymQUzTDWBNRd reported crashBps 17510 at
+    // 9yRyfQnLjSZMj8P2bDtLRVZHkv9ccnenYkg9okie9x6f reported crashBps 17510 at
     // 9336ms. If the HMAC domain, the round id encoding, the >> 11 shift, the
     // crash point formula or the timing curve drift between the two
     // implementations, this fails.
