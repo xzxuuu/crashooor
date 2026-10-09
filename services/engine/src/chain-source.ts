@@ -241,7 +241,7 @@ export class ChainStateReader {
    * because the program holds a small number of accounts; it is a fallback, not the
    * preferred path.
    */
-  private async readBets(roundId: bigint): Promise<DecodedUserBet[]> {
+  async readBets(roundId: bigint): Promise<DecodedUserBet[]> {
     let accounts: ProgramAccount[];
     try {
       accounts = await this.programAccounts([roundIdFilter(roundId)]);

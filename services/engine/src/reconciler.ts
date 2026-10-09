@@ -55,6 +55,16 @@ export type ReconcilerDependencies = {
    * moment during a window a few seconds wide, which is why reveals were being missed.
    */
   readRoundById?: (roundId: bigint) => Promise<DecodedGameRound | null>;
+  /**
+   * Read a round's bets by id.
+   *
+   * Needed for the same reason as readRoundById, and with the same window: a chain read
+   * only returns the bets of the active round, so a round that has just been superseded
+   * can only be seen by asking for its bets directly. Without this the engine drops a
+   * round whose bets it had counted but never saw resolve, which leaves its settled count
+   * at zero and its payout reserve held, for a round the chain had already settled.
+   */
+  readBetsByRoundId?: (roundId: bigint) => Promise<ObservedBet[]>;
   seed?: (commitment: Uint8Array) => Uint8Array | null;
   now?: () => number;
 };
@@ -63,6 +73,10 @@ const TERMINAL_BET_STATUSES = new Set(["Lost", "Paid", "Refunded"]);
 
 function allBetsTerminal(view: ChainView): boolean {
   return view.bets.every((bet) => TERMINAL_BET_STATUSES.has(bet.status));
+}
+
+function allBetsSettled(round: EngineRound): boolean {
+  return round.settledBets + round.refundedBets === round.betCount;
 }
 
 /**
@@ -77,6 +91,7 @@ export class ChainReconciler {
   private readonly evidence: ReconcilerDependencies["finalizationEvidence"];
   private readonly seedFor: NonNullable<ReconcilerDependencies["seed"]>;
   private readonly readRoundById: NonNullable<ReconcilerDependencies["readRoundById"]>;
+  private readonly readBetsByRoundId: NonNullable<ReconcilerDependencies["readBetsByRoundId"]>;
   private readonly now: () => number;
   private lastOutcome: ReconcileOutcome = { steps: ["ignored"], roundId: null };
   private readonly recentOutcomes: ReconcileOutcome[] = [];
@@ -87,6 +102,7 @@ export class ChainReconciler {
     this.evidence = dependencies.finalizationEvidence;
     this.seedFor = dependencies.seed ?? (() => null);
     this.readRoundById = dependencies.readRoundById ?? (async () => null);
+    this.readBetsByRoundId = dependencies.readBetsByRoundId ?? (async () => []);
     this.now = dependencies.now ?? Date.now;
   }
 
@@ -174,6 +190,34 @@ export class ChainReconciler {
     steps.push("finalized");
   }
 
+  /**
+   * Settle a round that is about to be dropped with bets it never saw resolve.
+   *
+   * The observer only ever reads the bets of the active round, so the chain's settlement
+   * of a round has to land in one of the polls that fall inside the window between the
+   * round settling and the house pointing at the next one. That window is seconds wide
+   * and a poll can miss it, and when it does the round is dropped still holding its
+   * reserve, with a settled count of zero, for a round the chain had already paid out.
+   * Reading the bets by id before dropping it closes that window: the counters are taken
+   * from the chain rather than from having polled at the right moment.
+   */
+  private async resolveDroppedSettlement(held: EngineRound, steps: ReconcileStep[]): Promise<void> {
+    // Only a round whose outcome is fixed can fold settlement in. A round still awaiting
+    // its own finalization has no chain outcome to read yet, and calling this before it is
+    // finalized would do nothing at all.
+    if (held.phase !== "finalized" && held.phase !== "settling") return;
+    if (allBetsSettled(held)) return;
+    const bets = await this.readBetsByRoundId(held.roundId).catch(() => []);
+    if (bets.length === 0) return;
+    const terminal = bets.filter((bet) => TERMINAL_BET_STATUSES.has(bet.status));
+    if (terminal.length === 0) return;
+    this.runtime.applyObservedBets(terminal);
+    const current = this.runtime.current;
+    if (current === null || !allBetsSettled(current)) return;
+    this.runtime.settleRound();
+    steps.push("settled");
+  }
+
   private async apply(view: ChainView): Promise<ReconcileOutcome> {
     const steps: ReconcileStep[] = [];
     const house = view.house;
@@ -200,6 +244,15 @@ export class ChainReconciler {
       // that has both the round being dropped and the evidence that it landed.
       if (!["settled", "expired", "finalized", "settling"].includes(current.phase)) {
         await this.resolveSuperseded(current, steps);
+      }
+      // Whether the round was already confirmed finalized or resolveSuperseded just
+      // confirmed it, a round about to be dropped with bets it never saw resolve has to
+      // take those counters from the chain first. Rounds routinely never show a finalized
+      // phase at all: the poll interval is longer than the window between the chain
+      // settling a round and the house pointing at the next one.
+      const dropped = this.runtime.current ?? current;
+      if (current.roundId !== round.roundId && !allBetsSettled(dropped)) {
+        await this.resolveDroppedSettlement(dropped, steps);
       }
     }
     if (current === null || current.roundId !== round.roundId) {

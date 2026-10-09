@@ -183,6 +183,7 @@ export async function createObserverRuntimeFromEnv(
             };
           },
           readRoundById: (roundId) => reader.readRoundById(roundId),
+          readBetsByRoundId: (roundId) => reader.readBets(roundId),
           seed: (commitment) => {
             const candidate = latestCandidate;
             if (candidate === null) return null;
